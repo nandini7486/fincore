@@ -65,7 +65,7 @@ def main(raw, summary_path, run_txt, samples_path, out):
             "failed": buckets[b]["f"], "dropped_iterations": buckets[b]["x"],
         })
     with open(f"{out}/timeline.csv", "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()), lineterminator="\n")
         w.writeheader()
         w.writerows(rows)
 
