@@ -18,7 +18,8 @@ FINCORE_ADMIN_DATABASE_URL=$FINCORE_TEST_DATABASE_URL devops/scripts/smoke.sh   
 
 ## The gate before every new phase
 
-Before work on a new phase starts, all of the following must pass on `main`:
+Before work on a new phase starts, all of the following must pass on `main`.
+`devops/scripts/gate.sh` runs them in order and prints each step's result:
 
 1. `gofmt`, `go vet`, `go mod tidy -diff`
 2. `go test -race ./...`
@@ -51,6 +52,7 @@ CI runs 1-5 on every push and pull request.
 | Reconciliation | `reconcile`, plus after every payments test | The books balance; five corruption types are caught |
 | Metrics | `platform/metrics`, `httpapi/metrics_test.go`, `cmd/worker/process_test.go` | Route-pattern labels (random URLs add no series), 401s visible, in-flight gauge returns to 0, outbox backlog/lag read from the database, `/metrics` not on the public router |
 | End-to-end | `devops/scripts/smoke.sh` | The real binaries work together |
+| Load | `devops/scripts/loadtest.sh` | Correctness under load (0 unexpected responses, clean reconcile) and the steady p99 guard; see [performance](performance/README.md) |
 | Deployment | `devops/scripts/compose-check.sh` | The image and Compose stack work; the app login cannot modify ledger/audit rows (checks confirmed to fail when run as the owner) |
 
 ## Failure scenarios

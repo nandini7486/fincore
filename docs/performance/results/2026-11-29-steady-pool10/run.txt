@@ -1,0 +1,22 @@
+profile:          steady
+date:             2026-11-29T11:43:09Z
+commit:           6bbfa7a (+ uncommitted changes)
+cpu:              11th Gen Intel(R) Core(TM) i7-1185G7 @ 3.00GHz (8 threads)
+memory:           14 GiB
+os:               Linux 6.17.0-41-generic
+docker:           29.7.2
+k6:               k6 v2.4.0 (commit/dd9395906d, go1.27.3, linux/amd64)
+postgres:         16.16, default config
+api pool size:    10 (DB_MAX_CONNS)
+users/accounts:   50
+load generator:   same machine as the stack (k6 in Docker, host network)
+
+k6 exit code:     0 (non-zero = a threshold failed)
+payments:         SUCCESS=22620
+ledger entries:   45240
+notifications:    22620
+outbox pending:   0 after drain
+max outbox lag:   0.9 s
+max lock waiters: 0
+pool waits:       4 acquires waited, 0.04261792 s total
+reconcile:        yes

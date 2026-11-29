@@ -10,8 +10,8 @@
 x-fincore-image: &fincore-image
   image: fincore:${FINCORE_VERSION:-dev}
   build:
-    context: ../backend
-    dockerfile: ../devops/docker/Dockerfile
+    context: ..
+    dockerfile: devops/docker/Dockerfile
     args:
       VERSION: ${FINCORE_VERSION:-dev}
 

@@ -1,3 +1,5 @@
-# Context is backend/; only Go sources are needed.
-**/*_test.go
-**/testdata
+# Context is the repository root; send only the Go backend, without tests.
+*
+!backend/
+backend/**/*_test.go
+backend/**/testdata

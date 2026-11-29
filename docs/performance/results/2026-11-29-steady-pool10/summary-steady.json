@@ -1,0 +1,706 @@
+{
+  "root_group": {
+    "path": "",
+    "id": "d41d8cd98f00b204e9800998ecf8427e",
+    "groups": [],
+    "checks": [],
+    "name": ""
+  },
+  "options": {
+    "noColor": false,
+    "summaryTrendStats": [
+      "avg",
+      "min",
+      "med",
+      "p(90)",
+      "p(95)",
+      "p(99)",
+      "max"
+    ],
+    "summaryTimeUnit": ""
+  },
+  "state": {
+    "isStdOutTTY": false,
+    "isStdErrTTY": false,
+    "testRunDurationMs": 255165.435569
+  },
+  "metrics": {
+    "http_req_duration": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "p(90)": 1.9226336,
+        "p(95)": 2.2240012,
+        "p(99)": 2.85678448,
+        "max": 13.370247,
+        "avg": 1.0309383822777651,
+        "min": 0.184016,
+        "med": 0.769713
+      }
+    },
+    "http_req_failed{scenario:r100}": {
+      "values": {
+        "passes": 0,
+        "fails": 6624,
+        "rate": 0
+      },
+      "type": "rate",
+      "contains": "default"
+    },
+    "http_req_failed{scenario:r200}": {
+      "type": "rate",
+      "contains": "default",
+      "values": {
+        "rate": 0,
+        "passes": 0,
+        "fails": 13252
+      }
+    },
+    "fincore_transfer_ms{scenario:r050}": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "p(90)": 2.6266304000000003,
+        "p(95)": 2.940447349999998,
+        "p(99)": 3.9307221700000023,
+        "max": 10.890532,
+        "avg": 2.239658300664452,
+        "min": 1.338188,
+        "med": 2.177264
+      }
+    },
+    "vus_max": {
+      "type": "gauge",
+      "contains": "default",
+      "values": {
+        "value": 50,
+        "min": 50,
+        "max": 50
+      }
+    },
+    "fincore_unexpected_responses": {
+      "values": {
+        "count": 0,
+        "rate": 0
+      },
+      "thresholds": {
+        "count==0": {
+          "ok": true
+        }
+      },
+      "type": "counter",
+      "contains": "default"
+    },
+    "http_reqs{scenario:r200}": {
+      "type": "counter",
+      "contains": "default",
+      "values": {
+        "count": 13252,
+        "rate": 51.934933783053424
+      }
+    },
+    "fincore_read_ms{scenario:r400}": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "p(90)": 0.6793485,
+        "p(95)": 0.78646925,
+        "p(99)": 1.0979822500000025,
+        "max": 9.619976,
+        "avg": 0.442483175846053,
+        "min": 0.184016,
+        "med": 0.40978749999999997
+      }
+    },
+    "http_req_failed{scenario:r050}": {
+      "type": "rate",
+      "contains": "default",
+      "values": {
+        "rate": 0,
+        "passes": 0,
+        "fails": 3310
+      }
+    },
+    "http_req_duration{scenario:r200}": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "p(99)": 2.7446199,
+        "max": 10.727755,
+        "avg": 0.953504313613033,
+        "min": 0.188931,
+        "med": 0.646253,
+        "p(90)": 1.6960567999999998,
+        "p(95)": 2.01904645
+      },
+      "thresholds": {
+        "p(99)<10": {
+          "ok": true
+        }
+      }
+    },
+    "http_req_connecting": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "med": 0,
+        "p(90)": 0,
+        "p(95)": 0,
+        "p(99)": 0,
+        "max": 0.284519,
+        "avg": 0.00014103429330435306,
+        "min": 0
+      }
+    },
+    "vus": {
+      "type": "gauge",
+      "contains": "default",
+      "values": {
+        "max": 2,
+        "value": 1,
+        "min": 0
+      }
+    },
+    "http_req_tls_handshaking": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "p(90)": 0,
+        "p(95)": 0,
+        "p(99)": 0,
+        "max": 0,
+        "avg": 0,
+        "min": 0,
+        "med": 0
+      }
+    },
+    "data_received": {
+      "type": "counter",
+      "contains": "data",
+      "values": {
+        "count": 88069259,
+        "rate": 345145.72400298686
+      }
+    },
+    "fincore_read_ms": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "p(90)": 0.7379207999999999,
+        "p(95)": 0.8571415999999992,
+        "p(99)": 1.1226489200000007,
+        "max": 9.619976,
+        "avg": 0.4705695246734721,
+        "min": 0.184016,
+        "med": 0.426639
+      }
+    },
+    "http_req_duration{scenario:r400}": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "max": 13.370247,
+        "avg": 0.9981314682801238,
+        "min": 0.184016,
+        "med": 0.721569,
+        "p(90)": 1.8161858,
+        "p(95)": 2.1222933999999998,
+        "p(99)": 2.8073064799999994
+      },
+      "thresholds": {
+        "p(99)<10": {
+          "ok": true
+        }
+      }
+    },
+    "http_req_blocked": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "max": 0.371519,
+        "avg": 0.0032317082251604964,
+        "min": 0.000995,
+        "med": 0.002631,
+        "p(90)": 0.004634,
+        "p(95)": 0.005387599999999999,
+        "p(99)": 0.009153240000000005
+      }
+    },
+    "iteration_duration": {
+      "contains": "time",
+      "values": {
+        "p(90)": 2.312586,
+        "p(95)": 2.6531767,
+        "p(99)": 3.4817531200000125,
+        "max": 16.593958,
+        "avg": 1.2529580198653376,
+        "min": 0.241515,
+        "med": 1.297071
+      },
+      "type": "trend"
+    },
+    "fincore_transfer_ms{scenario:r100}": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "min": 1.18166,
+        "med": 1.702383,
+        "p(90)": 2.2687462000000003,
+        "p(95)": 2.5222249000000003,
+        "p(99)": 3.09663332,
+        "max": 10.763678,
+        "avg": 1.8023946254681722
+      }
+    },
+    "fincore_transfer_ms{scenario:r200}": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "p(99)": 3.0276261399999997,
+        "max": 10.225402,
+        "avg": 1.5770959766239085,
+        "min": 1.129733,
+        "med": 1.4631949999999998,
+        "p(90)": 2.0547923,
+        "p(95)": 2.4236788999999987
+      }
+    },
+    "fincore_read_ms{scenario:r100}": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "p(99)": 1.112263360000002,
+        "max": 2.278531,
+        "avg": 0.5546075533131525,
+        "min": 0.2215,
+        "med": 0.527652,
+        "p(90)": 0.7931108000000001,
+        "p(95)": 0.8983640000000002
+      }
+    },
+    "http_req_duration{expected_response:true}": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "avg": 1.0309383822777651,
+        "min": 0.184016,
+        "med": 0.769713,
+        "p(90)": 1.9226336,
+        "p(95)": 2.2240012,
+        "p(99)": 2.85678448,
+        "max": 13.370247
+      }
+    },
+    "fincore_read_ms{scenario:r200}": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "p(95)": 0.7025699999999999,
+        "p(99)": 1.0130158500000015,
+        "max": 4.072312,
+        "avg": 0.41169903448275824,
+        "min": 0.188931,
+        "med": 0.3966175,
+        "p(90)": 0.5884695
+      }
+    },
+    "http_req_receiving": {
+      "values": {
+        "med": 0.026367,
+        "p(90)": 0.046468600000000054,
+        "p(95)": 0.05500439999999998,
+        "p(99)": 0.07765980000000011,
+        "max": 0.852688,
+        "avg": 0.03023374159270622,
+        "min": 0.010384
+      },
+      "type": "trend",
+      "contains": "time"
+    },
+    "fincore_read_ms{scenario:r050}": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "min": 0.292177,
+        "med": 0.7386815,
+        "p(90)": 0.9991232999999998,
+        "p(95)": 1.0978281499999996,
+        "p(99)": 1.355868039999997,
+        "max": 2.420525,
+        "avg": 0.7642803998655916
+      }
+    },
+    "http_req_duration{scenario:r100}": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "p(99)": 2.810071469999998,
+        "max": 10.763678,
+        "avg": 1.117095946557969,
+        "min": 0.2215,
+        "med": 0.8168815,
+        "p(90)": 2.0321200999999998,
+        "p(95)": 2.25029535
+      },
+      "thresholds": {
+        "p(99)<10": {
+          "ok": true
+        }
+      }
+    },
+    "checks": {
+      "values": {
+        "rate": 1,
+        "passes": 58761,
+        "fails": 0
+      },
+      "thresholds": {
+        "rate==1": {
+          "ok": true
+        }
+      },
+      "type": "rate",
+      "contains": "default"
+    },
+    "http_req_duration{scenario:r050}": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "avg": 1.415002290030209,
+        "min": 0.292177,
+        "med": 1.012188,
+        "p(90)": 2.4110522,
+        "p(95)": 2.5954687999999995,
+        "p(99)": 3.5442614799999994,
+        "max": 10.890532
+      },
+      "thresholds": {
+        "p(99)<10": {
+          "ok": true
+        }
+      }
+    },
+    "http_req_sending": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "p(99)": 0.02814660000000008,
+        "max": 2.976725,
+        "avg": 0.011182137153092313,
+        "min": 0.003262,
+        "med": 0.009882,
+        "p(90)": 0.016805200000000006,
+        "p(95)": 0.019802
+      }
+    },
+    "fincore_transfer_ms": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "med": 1.554427,
+        "p(90)": 2.2601091,
+        "p(95)": 2.5223383,
+        "p(99)": 3.1975813299999962,
+        "max": 13.370247,
+        "avg": 1.690698691503552,
+        "min": 1.129733
+      }
+    },
+    "http_reqs{scenario:r100}": {
+      "type": "counter",
+      "contains": "default",
+      "values": {
+        "count": 6624,
+        "rate": 25.95962883934092
+      }
+    },
+    "fincore_transfer_ms{scenario:r400}": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "min": 1.135447,
+        "med": 1.525897,
+        "p(90)": 2.1632054000000007,
+        "p(95)": 2.4394735,
+        "p(99)": 3.208052819999999,
+        "max": 13.370247,
+        "avg": 1.6508582665828382
+      }
+    },
+    "http_req_waiting": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "p(95)": 2.162871,
+        "p(99)": 2.7796100400000046,
+        "max": 13.331034,
+        "avg": 0.98952250353197,
+        "min": 0.161299,
+        "med": 0.71022,
+        "p(90)": 1.8695668000000003
+      }
+    },
+    "iterations": {
+      "type": "counter",
+      "contains": "default",
+      "values": {
+        "count": 45003,
+        "rate": 176.36793125858384
+      }
+    },
+    "http_reqs{scenario:r050}": {
+      "type": "counter",
+      "contains": "default",
+      "values": {
+        "count": 3310,
+        "rate": 12.971976367484668
+      }
+    },
+    "data_sent": {
+      "contains": "data",
+      "values": {
+        "count": 15863917,
+        "rate": 62171.1046585312
+      },
+      "type": "counter"
+    },
+    "http_req_failed": {
+      "type": "rate",
+      "contains": "default",
+      "values": {
+        "rate": 0,
+        "passes": 0,
+        "fails": 49689
+      }
+    },
+    "http_reqs{scenario:r400}": {
+      "type": "counter",
+      "contains": "default",
+      "values": {
+        "count": 26403,
+        "rate": 103.47404593072439
+      }
+    },
+    "http_reqs": {
+      "contains": "default",
+      "values": {
+        "count": 49689,
+        "rate": 194.73248752989295
+      },
+      "type": "counter"
+    },
+    "http_req_failed{scenario:r400}": {
+      "type": "rate",
+      "contains": "default",
+      "values": {
+        "rate": 0,
+        "passes": 0,
+        "fails": 26403
+      }
+    }
+  },
+  "setup_data": {
+    "accounts": [
+      {
+        "id": "93145dac-d72d-4e77-9936-f280fa0b798c",
+        "token": "fct_dGaLkkyC0f-iTjhlFIMVQr88QiI8cJaHHUQe88ZtuuI"
+      },
+      {
+        "id": "22e90951-8567-4270-a7cc-367a3276eea1",
+        "token": "fct_2ezaLv2JOuItAUk28_XA2b_WzNdTkitV769q-_MD70s"
+      },
+      {
+        "id": "54235676-fcb5-47be-88e7-f426d088dd56",
+        "token": "fct_vT2KLGp1a4y3NMElUo3agkfEGU3CzYmOMAHX5Fjtslk"
+      },
+      {
+        "id": "b4a95494-8544-44b9-b10d-9fec0264d82b",
+        "token": "fct_9G4k-AHXWZxQ0e7_Cfkg06x5ebT9kcd5Coj3IdWA9S4"
+      },
+      {
+        "id": "eb9bd24c-bb0d-454c-b532-240c1ff18c29",
+        "token": "fct_Cv_dGXkBRcMTkxOKAlp0mp6d8jWgcUALYFr0V-Ee8YU"
+      },
+      {
+        "id": "cc9277ba-6a3b-4375-a2a4-dc8ab3b7fb1e",
+        "token": "fct_kau2eXZqOdQ6V6R-8-QBJ-vk5K3dOtLymhdeQklfSdY"
+      },
+      {
+        "token": "fct_M-cklhKH551AkWYcgexZN0pmXMzrbtPT3BmEtM6vGsU",
+        "id": "e1e8c1a4-f7bd-444c-99dd-5acbba4bdb0d"
+      },
+      {
+        "id": "10575302-c35c-4315-a053-53bb60c1ae23",
+        "token": "fct__f7MeyPp3KDk_2ESniBLmvqx9O5RRG0KnBGo-DFLbeY"
+      },
+      {
+        "id": "1677729f-27c7-4b21-8187-99651775fd53",
+        "token": "fct_NxJMoxXd-HOGeD6E7JjKr_l4MOvlp3nDt6rp5Tc87ac"
+      },
+      {
+        "token": "fct_6Rjg4T4EtcfGP92GStgSoRmWf-7Fo29oQ-tdZLqtJvY",
+        "id": "970be4bb-343b-4e4e-ad1a-aef9b6cca4bd"
+      },
+      {
+        "id": "74682973-df96-4975-b00f-ee27f62104c2",
+        "token": "fct_dW5rgP3whnTS2-A8j5fYs0hB8IzN5BXaJEO9_EO8LPg"
+      },
+      {
+        "id": "2a3a8fce-cf35-4558-8912-6340de9bbaf6",
+        "token": "fct_fd99jb1MO0dFEmI6i4bxm9_pu4m7OUm1z2GkTo9I_IM"
+      },
+      {
+        "token": "fct_SDP3cQiN7R5SYH80w7PZGyAZHFqMcqBM0Scf02L8hhA",
+        "id": "07d64822-2ee7-4830-8cfb-052425ff260f"
+      },
+      {
+        "id": "f0dfe19e-9eb0-432e-bae9-3b2a25745bf6",
+        "token": "fct_BFwCfIZArndRI6xJa8Ua8rhGVyMrTWBqKZ2mxF4L4fE"
+      },
+      {
+        "id": "dd3d459b-fc4e-462c-b2ff-42ee1a829214",
+        "token": "fct_PXU5424TrkNSQ1aWMJOfe0KzV29mW4fm7rpJ9j88sz8"
+      },
+      {
+        "id": "ffdff7e9-a904-4a9a-87b5-80eee036760b",
+        "token": "fct_nzeB6dhO6dPUIzEcRSYPB5JQiUpwqCs0D7t4RPW78Qw"
+      },
+      {
+        "id": "2742d7bd-36cd-461e-b599-8f25d76ca746",
+        "token": "fct_ZwlCD8pHXiL_Cc-JH928RwgI4qiVWVT2m-qyefdd1Q0"
+      },
+      {
+        "id": "ac61be12-b50a-49c9-a502-915bfc762d9c",
+        "token": "fct_noxq2EZRbcrOlp5DdP0dI-D9P1Ojcdv97pNXplE8J7o"
+      },
+      {
+        "id": "7893c207-5e9f-4f77-a7df-f7590513324c",
+        "token": "fct_FbgyKA1HjMD5JZ0mZbAB6vgsd5Ju5Zy-FtXX1Oyr-Q0"
+      },
+      {
+        "id": "00b5252f-24bb-4874-a6b7-3c636aec4d6b",
+        "token": "fct_3ItOwnXqA3af7-6XjEOL8O5tUcdQv15Zi2HTYwcTCZ4"
+      },
+      {
+        "id": "8a8ce810-8807-433b-a0b4-8c10f9d54fdf",
+        "token": "fct_negOwdNKMb0zlKHpOMIt3w1KKx9wtRJWv826poNtmqE"
+      },
+      {
+        "id": "f11a5101-b758-4e3f-a8c7-d24de91bc145",
+        "token": "fct_gQ4eXWcVVPN0T7WIbu2iM0sBUp4FFOVsLUazJPyeCKE"
+      },
+      {
+        "token": "fct_CeeO-VL06QNRv2ahH16LU8cAUPk8U1mK-bsQYrBmvSQ",
+        "id": "cffc67e9-e0ee-4454-871a-fe628442eb0e"
+      },
+      {
+        "id": "310e35b7-20ca-477f-b72b-798812d7a0f7",
+        "token": "fct_0SCRb4XrtWQpB9wd6gSJvyOOkj7I3QhWNmnuiJhaz2M"
+      },
+      {
+        "id": "e09b128a-e234-44fc-93d1-dd144a3bb91b",
+        "token": "fct_OODO2LSYSrf0M46C9ldXWpsFxLXOfNQ-8mu-Fr86uTw"
+      },
+      {
+        "id": "c5219c5d-e67c-42cd-a482-2fd9112c79bf",
+        "token": "fct_EUr_x0LgtXwA0ZbbvJ1hk8SMMadeOb9AFIVaFcoQ0lI"
+      },
+      {
+        "id": "54f41f65-892e-4a23-9aaa-06dfdcd941ca",
+        "token": "fct_MP5Q7VL4WXzMuleKWSdTMAjS-SiNTIJITMysfpyj3Xs"
+      },
+      {
+        "id": "7682cf99-3f39-457e-b563-62be939f1a5f",
+        "token": "fct_-40383q-VnvfBNqfdMLnxgOKVqZkY4-GHsTgrbkGfSY"
+      },
+      {
+        "id": "416cf936-9939-4212-b56e-825c5d5fc9b7",
+        "token": "fct__HfpqjQ80cQWsvWEXQGPpJ6ulddU3ydr6xqJyl70DeU"
+      },
+      {
+        "id": "ec407d02-f24a-43ed-9d68-31514afb09ce",
+        "token": "fct_shJHqLHw_c4Mg8H16PNPGMxyLFBv5_PXEhHgq3cIPiY"
+      },
+      {
+        "id": "519917e7-5a51-40d3-9241-d05f9d40bfa8",
+        "token": "fct_-KIY1S4H4e_zp5sjZr-XylEXtWmZljmNfsJ6XwF7aDE"
+      },
+      {
+        "id": "1352058f-5f15-40d1-97b5-96729d2c908a",
+        "token": "fct_ECPHUhxevvkpseguXo55Tp6usbWbFSeCpQ8M536Rm3o"
+      },
+      {
+        "id": "3c09797b-0a5b-4777-9e4c-daf8ff0d7109",
+        "token": "fct_VOwj5NwttyhYBq14VyXDtfsBKZWsSSGfj9pDMjQoJL0"
+      },
+      {
+        "id": "cc905d1f-b6a9-478d-a643-56529d5ae612",
+        "token": "fct_S5_iaoRP47pUKkdjhbh3l6N5QkzGt0W54AauK1oJOOg"
+      },
+      {
+        "token": "fct_nAoOCWzJqjCw59OViZvZxD4mSV_YwZ3kcmXABmHi27s",
+        "id": "94bdfbd9-9c92-4a6e-a500-2089f97e5a17"
+      },
+      {
+        "token": "fct_zCEqTwppfiB3aB8zXAkwAn0cDUTmRPbDkxWRUD9y_cs",
+        "id": "e40af0dd-93ae-46f0-b547-1d4ab06774c2"
+      },
+      {
+        "id": "c73e1545-e21c-48dd-84c5-b5259edbf7d8",
+        "token": "fct_wLoqQeb_WBhdk90tbpIXWsk8fcmVQDMn-TkVnpD-PLo"
+      },
+      {
+        "id": "d8f968a4-4d33-485d-b484-06170167129f",
+        "token": "fct_WaLMAnESlKEkk1eSz8bo4yRgdTLof8QGnY0Nf4YJvUI"
+      },
+      {
+        "id": "49748e39-14fe-40e1-85e0-6be354e7289f",
+        "token": "fct_8D9DhUKECDVo1jQD7dvMXa4Gg-pIuvkQijU5dhoWOA4"
+      },
+      {
+        "id": "6f021261-68c9-44a9-93f7-dd6145981378",
+        "token": "fct_GT0ADl-kVOgphix5ENRKEW_9cDQyMEIM5icjfQo_8C0"
+      },
+      {
+        "token": "fct_1i5UzJAUoL8VWsHfVfF2SuxHdTBOjCAAiY98NWn1xhQ",
+        "id": "ac00d256-0f43-4ae6-b3cd-7963cbcc2c84"
+      },
+      {
+        "id": "db69b837-e51f-43f4-9e9f-993edf633bb2",
+        "token": "fct_HYRDS0FbTH9YbDwWn7c0jns7rSn2OmkVH1IiiAb_Teo"
+      },
+      {
+        "id": "4c4a5c3f-580b-47c9-8fcf-7262659b959c",
+        "token": "fct__xhb8BzjogSzXJgaJ-NjPmJhQIHwzX_nj8HsC1eJd1s"
+      },
+      {
+        "id": "79fe5139-4eea-4595-bb1c-fb20fd83c95d",
+        "token": "fct_lja9DZI6E1conM2p5b37y66WKjsiEBc_RJoDMIRMn2w"
+      },
+      {
+        "id": "94828d6c-4623-4e48-881c-d0240fae1de4",
+        "token": "fct_rHfjDOJreqyPm6LXjJHC4VdbRNzJRQyPKcVtQEKJ_Kg"
+      },
+      {
+        "id": "21a97617-a5d8-4bd8-b82b-e8be824cf014",
+        "token": "fct_TEKF-8XYSQX8sIaHQ3xPMJ5Y1urM-roSUOeHEd6AhjM"
+      },
+      {
+        "id": "c8e4c25f-63e9-4423-b3d6-bf23d451d09a",
+        "token": "fct_lGSFLeCN4bZwxbAT2r2mXREVWmrMSkQSh644_nkifb0"
+      },
+      {
+        "id": "7cfc0c21-5f1b-4e72-9b57-6fe51b4f76c6",
+        "token": "fct_SkB-F_AnBARvV4auQsv2uDN3k6_Op_0lQOqzyKYP6XY"
+      },
+      {
+        "id": "fe8e6107-deeb-4720-b75e-0a80a24466e7",
+        "token": "fct__HKmNIbXVHphL3EPx_p4z_l5ntkz5VQw3lWPXJQyyVo"
+      },
+      {
+        "id": "d7144865-c30f-40a4-8a27-724d918f636a",
+        "token": "fct_f5dpuU6YVEJwWATaOZTc-XZgPbTFUARe9TN26X8tcqU"
+      }
+    ]
+  }
+}

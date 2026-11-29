@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# The gate before every new phase (docs/TESTING.md). Every step prints its
+# own result and the gate fails if any step fails; nothing is hidden.
+#
+# Usage: FINCORE_TEST_DATABASE_URL=postgres://user:pass@host:port/db devops/scripts/gate.sh
+# The user must be allowed to CREATE DATABASE.
+set -u
+: "${FINCORE_TEST_DATABASE_URL:?set FINCORE_TEST_DATABASE_URL}"
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$ROOT/backend"
+fail=0
+step() { echo "== $1"; }
+mark() { [ "$1" = 0 ] && echo "   ok" || { echo "   FAILED"; fail=1; }; }
+
+step "gofmt";       out=$(gofmt -l .); echo "$out"; [ -z "$out" ]; mark $?
+step "go vet";      go vet ./...; mark $?
+step "go mod tidy"; go mod tidy -diff; mark $?
+step "go test -race (all packages)"
+go test -race -count=1 ./... 2>&1 | grep -v '^?'; mark "${PIPESTATUS[0]}"
+
+step "migration round trip on an empty database"
+MIG=$(python3 -c 'import sys,urllib.parse as u; p=u.urlsplit(sys.argv[1]); print(u.urlunsplit(p._replace(path="/fincore_gate_mig")))' "$FINCORE_TEST_DATABASE_URL")
+psql "$FINCORE_TEST_DATABASE_URL" -qc 'DROP DATABASE IF EXISTS fincore_gate_mig' -c 'CREATE DATABASE fincore_gate_mig' 2>/dev/null
+( export DATABASE_URL=$MIG; go run ./cmd/migrate up >/dev/null && go run ./cmd/migrate reset >/dev/null &&
+  go run ./cmd/migrate up >/dev/null && go run ./cmd/migrate status | tail -3 ); mark $?
+psql "$FINCORE_TEST_DATABASE_URL" -qc 'DROP DATABASE IF EXISTS fincore_gate_mig' 2>/dev/null
+
+step "smoke test (real binaries over HTTP)"
+FINCORE_ADMIN_DATABASE_URL=$FINCORE_TEST_DATABASE_URL "$ROOT/devops/scripts/smoke.sh" 2>&1 | grep -E 'FAIL|smoke:'; mark "${PIPESTATUS[0]}"
+
+step "compose check (image + full stack)"
+"$ROOT/devops/scripts/compose-check.sh" 2>&1 | grep -E 'FAIL|compose-check:'; mark "${PIPESTATUS[0]}"
+
+echo "== GATE $([ $fail = 0 ] && echo PASSED || echo FAILED)"
+exit $fail
