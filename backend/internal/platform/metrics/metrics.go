@@ -115,9 +115,9 @@ func (h *HTTP) Middleware(next http.Handler) http.Handler {
 // so the number of series stays bounded whatever paths clients send:
 //
 //   - a 404 from a real route (a payment that does not exist) keeps it;
-//   - /api/v1/* means the request stopped inside the API sub-router before
-//     a specific route matched: a 401 from the auth middleware, or an
-//     unknown path under /api/v1;
+//   - /api/v1/* means an unknown path under /api/v1 (a 401 from the auth
+//     middleware carries the route it was aimed at, since auth runs per
+//     route group);
 //   - "unmatched" means no route at all (unknown path, or 405).
 func routeLabel(r *http.Request) string {
 	rc := chi.RouteContext(r.Context())

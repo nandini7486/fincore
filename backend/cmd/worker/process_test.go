@@ -130,6 +130,15 @@ func TestWorkerBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Refresh tokens: one expired 8 days ago (past the 7-day reuse window,
+	// to delete) and one expired yesterday (kept to recognise a late reuse).
+	if _, err := tdb.Owner.Exec(ctx, `
+		INSERT INTO refresh_tokens (user_id, family_id, token_hash, created_at, expires_at) VALUES
+		  ($1, gen_random_uuid(), decode(repeat('11', 32), 'hex'), now() - interval '40 days', now() - interval '8 days'),
+		  ($1, gen_random_uuid(), decode(repeat('22', 32), 'hex'), now() - interval '31 days', now() - interval '1 day')`, alice); err != nil {
+		t.Fatal(err)
+	}
+
 	logs := &syncBuffer{}
 	cmd := exec.Command(binary)
 	cmd.Env = append(os.Environ(), "DATABASE_URL="+tdb.DSN,
@@ -155,6 +164,12 @@ func TestWorkerBinary(t *testing.T) {
 	eventually(t, "expired key cleanup", 5*time.Second, func() bool {
 		return count(`SELECT count(*) FROM idempotency_records WHERE key = 'stale-key'`) == 0
 	})
+	eventually(t, "old refresh token cleanup", 5*time.Second, func() bool {
+		return count(`SELECT count(*) FROM refresh_tokens WHERE token_hash = decode(repeat('11', 32), 'hex')`) == 0
+	})
+	if n := count(`SELECT count(*) FROM refresh_tokens WHERE token_hash = decode(repeat('22', 32), 'hex')`); n != 1 {
+		t.Fatalf("a refresh token inside the 7-day reuse window was deleted")
+	}
 	if n := count(`SELECT count(*) FROM outbox_events WHERE processed_at IS NULL`); n != 0 {
 		t.Fatalf("pending events = %d, want 0", n)
 	}
@@ -194,7 +209,7 @@ func TestWorkerBinary(t *testing.T) {
 	if errors.As(exitErr, &exit) {
 		t.Fatalf("worker exited with code %d; logs:\n%s", exit.ExitCode(), logs.String())
 	}
-	for _, want := range []string{`"msg":"worker started"`, `"msg":"deleted expired idempotency records"`, `"msg":"worker stopped"`} {
+	for _, want := range []string{`"msg":"worker started"`, `"msg":"deleted expired idempotency records"`, `"msg":"deleted expired refresh tokens"`, `"msg":"worker stopped"`} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("worker log missing %s; logs:\n%s", want, logs.String())
 		}

@@ -21,6 +21,10 @@ type Config struct {
 	// Rate limits (ADR 0006). A rate or burst of 0 disables that limit.
 	RateLimit RateLimitConfig
 
+	// JWTSigningKey is the base64 Ed25519 seed for access tokens
+	// (JWT_SIGNING_KEY, ADR 0007). Empty disables password login.
+	JWTSigningKey string
+
 	// Worker settings (cmd/worker).
 	WorkerPollInterval time.Duration // how often to look for outbox events
 	CleanupInterval    time.Duration // how often to delete expired idempotency keys
@@ -45,6 +49,7 @@ func Load() (Config, error) {
 		DBMaxConns:      10,
 		ShutdownTimeout: 10 * time.Second,
 		metricsAddr:     os.Getenv("METRICS_ADDR"),
+		JWTSigningKey:   os.Getenv("JWT_SIGNING_KEY"),
 
 		WorkerPollInterval: time.Second,
 		CleanupInterval:    time.Minute,

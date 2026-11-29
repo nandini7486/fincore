@@ -84,6 +84,42 @@ func TestMigrations(t *testing.T) {
 		})
 	})
 
+	// Migration 11: password login and refresh tokens.
+	for _, tc := range []struct{ name, sql string }{
+		{"password hash must be argon2id", `UPDATE users SET password_hash = 'plaintext-password' WHERE id = $1`},
+		{"bcrypt hash rejected", `UPDATE users SET password_hash = '$2a$10$abcdefghijklmnopqrstuu' WHERE id = $1`},
+		{"auth_version must be positive", `UPDATE users SET auth_version = 0 WHERE id = $1`},
+		{"refresh token hash must be 32 bytes", `INSERT INTO refresh_tokens (user_id, family_id, token_hash, expires_at) VALUES ($1, gen_random_uuid(), '\x00', now() + interval '1 day')`},
+		{"refresh token must expire after creation", `INSERT INTO refresh_tokens (user_id, family_id, token_hash, expires_at) VALUES ($1, gen_random_uuid(), decode(repeat('ab', 32), 'hex'), now() - interval '1 day')`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inTx(t, conn, func(tx pgx.Tx) {
+				f := seed(t, tx)
+				var owner string
+				if err := tx.QueryRow(ctx, `SELECT user_id FROM accounts WHERE id = $1`, f.alice).Scan(&owner); err != nil {
+					t.Fatal(err)
+				}
+				_, err := tx.Exec(ctx, tc.sql, owner)
+				wantSQLState(t, err, sqlstateCheckViolation)
+			})
+		})
+	}
+	t.Run("refresh token hashes are unique", func(t *testing.T) {
+		inTx(t, conn, func(tx pgx.Tx) {
+			f := seed(t, tx)
+			var owner string
+			if err := tx.QueryRow(ctx, `SELECT user_id FROM accounts WHERE id = $1`, f.alice).Scan(&owner); err != nil {
+				t.Fatal(err)
+			}
+			ins := `INSERT INTO refresh_tokens (user_id, family_id, token_hash, expires_at) VALUES ($1, gen_random_uuid(), decode(repeat('cd', 32), 'hex'), now() + interval '1 day')`
+			if _, err := tx.Exec(ctx, ins, owner); err != nil {
+				t.Fatal(err)
+			}
+			_, err := tx.Exec(ctx, ins, owner)
+			wantSQLState(t, err, sqlstateUniqueViolation)
+		})
+	})
+
 	t.Run("treasury may go negative", func(t *testing.T) {
 		inTx(t, conn, func(tx pgx.Tx) {
 			_, err := tx.Exec(ctx, `UPDATE accounts SET balance = -500000 WHERE type = 'TREASURY'`)

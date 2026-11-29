@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/nandini7486/fincore/backend/internal/audit"
 	"github.com/nandini7486/fincore/backend/internal/platform/db"
@@ -21,6 +22,8 @@ type Options struct {
 	FailureLimit *ratelimit.Limiter
 	// OnLimited is called when a failure is refused (metrics).
 	OnLimited func(r *http.Request)
+	// Signer verifies JWT access tokens. Nil means only API tokens work.
+	Signer *Signer
 }
 
 // Middleware authenticates the bearer token and stores the Identity in the
@@ -33,7 +36,15 @@ func Middleware(q db.DBTX, opts Options) func(http.Handler) http.Handler {
 				unauthenticated(w, r, q, opts, "missing_token")
 				return
 			}
-			id, err := LookupByToken(r.Context(), q, token)
+			// API tokens carry a prefix; anything else is tried as a JWT
+			// access token. Both fail the same way (401).
+			var id Identity
+			var err error
+			if strings.HasPrefix(token, tokenPrefix) {
+				id, err = LookupByToken(r.Context(), q, token)
+			} else {
+				id, err = LookupByAccessToken(r.Context(), q, opts.Signer, token)
+			}
 			if errors.Is(err, ErrUnknownToken) {
 				unauthenticated(w, r, q, opts, "invalid_token")
 				return

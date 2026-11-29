@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nandini7486/fincore/backend/internal/auth"
 	"github.com/nandini7486/fincore/backend/internal/httpapi"
 	"github.com/nandini7486/fincore/backend/internal/platform/config"
 	"github.com/nandini7486/fincore/backend/internal/platform/db"
@@ -67,9 +68,20 @@ func run() error {
 	// Runs after srv.Shutdown: metrics stay scrapeable while draining.
 	defer stopMetrics()
 
+	// Password login needs a signing key; without one only API tokens work.
+	var signer *auth.Signer
+	if cfg.JWTSigningKey != "" {
+		if signer, err = auth.NewSigner(cfg.JWTSigningKey); err != nil {
+			return fmt.Errorf("JWT_SIGNING_KEY: %w", err)
+		}
+		slog.Info("password login enabled", "jwt_key_id", signer.KeyID())
+	} else {
+		slog.Warn("JWT_SIGNING_KEY not set: password login disabled; API tokens still work")
+	}
+
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           httpapi.NewRouter(httpapi.Deps{DB: pool, Metrics: metrics.NewHTTP(reg), Limits: limits(cfg.RateLimit)}),
+		Handler:           httpapi.NewRouter(httpapi.Deps{DB: pool, Metrics: metrics.NewHTTP(reg), Limits: limits(cfg.RateLimit), Signer: signer}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,

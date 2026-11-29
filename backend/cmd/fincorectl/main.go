@@ -4,22 +4,31 @@
 //
 //	DATABASE_URL=postgres://... go run ./cmd/fincorectl user create -name "Alice" -email alice@example.com [-role ADMIN]
 //	DATABASE_URL=postgres://... go run ./cmd/fincorectl reconcile [-json]
+//	DATABASE_URL=postgres://... go run ./cmd/fincorectl user set-password -email alice@example.com < password.txt
+//	go run ./cmd/fincorectl jwt-key generate
+//
+// set-password reads the password from the first line of stdin, never from
+// a flag, so it does not end up in shell history or the process list.
 //
 // reconcile exits 0 when the books balance, 1 when it finds a problem and
 // 2 when it cannot run, so it can be used from cron or CI.
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/nandini7486/fincore/backend/internal/audit"
 	"github.com/nandini7486/fincore/backend/internal/auth"
 	"github.com/nandini7486/fincore/backend/internal/platform/db"
 	"github.com/nandini7486/fincore/backend/internal/reconcile"
@@ -28,7 +37,9 @@ import (
 
 const usage = `usage:
   fincorectl user create -name NAME -email EMAIL [-role USER|ADMIN]
-  fincorectl reconcile [-json]`
+  fincorectl user set-password -email EMAIL   (password on stdin)
+  fincorectl reconcile [-json]
+  fincorectl jwt-key generate`
 
 // errBooksUnbalanced makes reconcile exit 1 rather than 2.
 var errBooksUnbalanced = errors.New("reconciliation found problems")
@@ -49,8 +60,17 @@ func run(args []string) error {
 	switch {
 	case len(args) >= 2 && args[0] == "user" && args[1] == "create":
 		return userCreate(args[2:])
+	case len(args) >= 2 && args[0] == "user" && args[1] == "set-password":
+		return userSetPassword(args[2:], os.Stdin)
 	case len(args) >= 1 && args[0] == "reconcile":
 		return reconcileCmd(args[1:])
+	case len(args) == 2 && args[0] == "jwt-key" && args[1] == "generate":
+		key, err := auth.GenerateSigningKey()
+		if err != nil {
+			return err
+		}
+		fmt.Println(key)
+		return nil
 	default:
 		return errors.New(usage)
 	}
@@ -96,6 +116,56 @@ func userCreate(args []string) error {
 	fmt.Printf("API token: %s\n", token)
 	fmt.Println("Store this token now. It is not saved and cannot be shown again.")
 	return nil
+}
+
+// userSetPassword sets a user's password (read from the first line of in)
+// and ends all of the user's existing sessions.
+func userSetPassword(args []string, in io.Reader) error {
+	fs := flag.NewFlagSet("user set-password", flag.ContinueOnError)
+	email := fs.String("email", "", "email address")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *email == "" {
+		return errors.New("-email is required")
+	}
+	line, err := bufio.NewReader(io.LimitReader(in, auth.MaxPasswordBytes+2)).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("read password from stdin: %w", err)
+	}
+	password := strings.TrimRight(line, "\r\n")
+	if err := auth.CheckPasswordPolicy(password); err != nil {
+		return err
+	}
+
+	ctx := context.Background()
+	pool, err := openPool(ctx)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	return db.WithTx(ctx, pool, func(tx pgx.Tx) error {
+		var userID string
+		err := tx.QueryRow(ctx, `SELECT id FROM users WHERE lower(email) = lower($1)`, *email).Scan(&userID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("no user with email %s", *email)
+		}
+		if err != nil {
+			return err
+		}
+		if err := auth.SetPassword(ctx, tx, userID, password); err != nil {
+			return err
+		}
+		if err := audit.Write(ctx, tx, audit.Entry{
+			Action: "user.set_password", ResourceType: "user", ResourceID: userID,
+			Outcome: audit.Success, Details: map[string]any{"by": "fincorectl"},
+		}); err != nil {
+			return err
+		}
+		fmt.Printf("Password set for %s; all of the user's sessions were ended.\n", *email)
+		return nil
+	})
 }
 
 // reconcileCmd checks that the books balance and prints a report.

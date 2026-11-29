@@ -93,9 +93,10 @@ never on the public API port. Main series:
 | `fincore_outbox_failing_events`, `fincore_outbox_events_handled_total{event_type,result}` | Delivery failures |
 | `fincore_build_info{version,component}` | Which build is running |
 
-Route label meanings: `/api/v1/*` is a request that stopped in the API
-sub-router before a specific route matched (a `401`, or an unknown path under
-`/api/v1`); `unmatched` is no route at all (unknown path or `405`).
+Route label meanings: a `401` carries the route it was aimed at (so token
+guessing against `/api/v1/payments` shows up there); `/api/v1/*` is an
+unknown path under `/api/v1`; `unmatched` is no route at all (unknown path
+or `405`).
 
 ## Check the deployment
 
@@ -103,7 +104,7 @@ sub-router before a specific route matched (a `401`, or an unknown path under
 devops/scripts/compose-check.sh
 ```
 
-Builds the image, starts its own Compose project on separate ports, runs 44
+Builds the image, starts its own Compose project on separate ports, runs 48
 checks (containers, privileges, API, metrics, rate limiting, reconcile,
 graceful stop and restart, and stopping PostgreSQL under the running stack)
 and deletes everything on exit. CI runs it on every push.

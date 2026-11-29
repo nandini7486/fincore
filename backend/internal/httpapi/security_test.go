@@ -17,6 +17,11 @@ import (
 var publicRoutes = map[string]bool{
 	"GET /healthz": true,
 	"GET /readyz":  true,
+	// Obtaining and ending sessions cannot require a session (ADR 0007).
+	// They take credentials or a refresh token in the body instead.
+	"POST /api/v1/auth/login":   true,
+	"POST /api/v1/auth/refresh": true,
+	"POST /api/v1/auth/logout":  true,
 }
 
 // adminRoutes must reject authenticated non-admins with 403.
