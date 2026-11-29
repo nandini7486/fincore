@@ -93,7 +93,18 @@ func accountPayments(p Pool) http.HandlerFunc {
 // pagination. On invalid input it writes a 400 and returns ok=false.
 func pageParams(w http.ResponseWriter, r *http.Request) (limit int, after *cursor.Cursor, ok bool) {
 	limit = defaultHistoryLimit
-	if v := r.URL.Query().Get("limit"); v != "" {
+	q := r.URL.Query()
+	// A repeated parameter is ambiguous (which one did the caller mean, and
+	// which one did a proxy or cache key on?), so it is refused.
+	if len(q["limit"]) > 1 {
+		httpx.WriteError(w, r, http.StatusBadRequest, "INVALID_LIMIT", "limit may be given only once.")
+		return 0, nil, false
+	}
+	if len(q["cursor"]) > 1 {
+		httpx.WriteError(w, r, http.StatusBadRequest, "INVALID_CURSOR", "cursor may be given only once.")
+		return 0, nil, false
+	}
+	if v := q.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 || n > maxHistoryLimit {
 			httpx.WriteError(w, r, http.StatusBadRequest, "INVALID_LIMIT", "limit must be a whole number from 1 to 100.")
@@ -101,7 +112,7 @@ func pageParams(w http.ResponseWriter, r *http.Request) (limit int, after *curso
 		}
 		limit = n
 	}
-	if v := r.URL.Query().Get("cursor"); v != "" {
+	if v := q.Get("cursor"); v != "" {
 		c, err := cursor.Decode(v)
 		if err != nil {
 			httpx.WriteError(w, r, http.StatusBadRequest, "INVALID_CURSOR", "cursor is not valid. Use the next_cursor value from a previous page.")

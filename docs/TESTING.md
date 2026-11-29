@@ -53,7 +53,28 @@ CI runs 1-5 on every push and pull request.
 | Metrics | `platform/metrics`, `httpapi/metrics_test.go`, `cmd/worker/process_test.go` | Route-pattern labels (random URLs add no series), 401s visible, in-flight gauge returns to 0, outbox backlog/lag read from the database, `/metrics` not on the public router |
 | End-to-end | `devops/scripts/smoke.sh` | The real binaries work together |
 | Load | `devops/scripts/loadtest.sh` | Correctness under load (0 unexpected responses, clean reconcile) and the steady p99 guard; see [performance](performance/README.md) |
+| Adversarial | `httpapi/adversarial_test.go`, `httpapi/outage_test.go`, `migrations/concurrent_test.go`, `platform/httpx` | Hostile inputs never reach money code and never write: JSON smuggling, malformed bodies, 30 hostile amounts, hostile path IDs, keys, credentials, pagination; treasury unreachable; overflow fails atomically; database unreachable → fast 503; concurrent migrations; bounded cost of unauthenticated requests |
 | Deployment | `devops/scripts/compose-check.sh` | The image and Compose stack work; the app login cannot modify ledger/audit rows (checks confirmed to fail when run as the owner) |
+
+## Adversarial findings (2026-11-29)
+
+Tests written to break the system, run before any fix. What they found:
+
+| Finding | Severity | Fix | Proof |
+|---|---|---|---|
+| Duplicate `"amount"` key: API charged ₹900.00 while the first value said ₹1.00. Case-variant keys (`AMOUNT`) and a trailing `}`/`]` were also accepted | **Critical** (request smuggling between a gateway/log and the ledger) | Strict decoder ([ADR 0005](decisions/0005-strict-json-request-bodies.md)) | 7 of 9 smuggling cases fail on the old decoder, all pass now; 3 mutations caught |
+| Two `migrate up` at once on an empty database: one failed part-way (`duplicate key … pg_type_typname_nsp_index`) in 3 of 5 runs | High (a deploy or replica start fails) | goose PostgreSQL session lock (advisory lock) | 30/30 races of 4 runners pass; removing the lock is caught |
+| Database unreachable: every route answered `500 INTERNAL` | Medium (clients could not tell a safe retry from a bug) | `503 DATABASE_UNAVAILABLE` + `Retry-After` for connection failures, centrally | Unit test with a real `ConnectError`, router test, compose outage test |
+| `?limit=5&limit=500` used the first value silently | Low (parameter pollution) | Repeated `limit`/`cursor` → `400` | Mutation caught (with two *valid* cursors) |
+| Each unauthenticated request writes one row to the append-only audit log | Known limitation | Rate limiting, Phase 7 | Test pins the cost to exactly 1 row and no other table |
+
+Checked and found safe: Unicode digits, NUL bytes, exponents and other
+hostile amounts (ASCII-only parser); SQL-shaped and malformed path IDs
+(uniform `404`); treasury as sender, receiver or top-up target; self-payment;
+tokens in query strings, cookies, other schemes, or duplicated headers; a
+BIGINT-overflowing credit (rolled back atomically; `500` is kept for this
+impossible-in-practice invariant breach); PostgreSQL stopped and restarted
+under the running stack (no crash, automatic recovery, nothing lost).
 
 ## Failure scenarios
 
@@ -94,6 +115,7 @@ with the same `Idempotency-Key` and expects a fresh `201`, charged once.
 | `499` | Client disconnected (logged only) | `failure_test` |
 | `500` | Unexpected failure, rolled back | `failure_test`, `middleware_test` (panic) |
 | `503` | Lock or statement timeout, safe to retry | `idempotency_test`, `payments` (`ErrBusy`) |
+| `503` + `DATABASE_UNAVAILABLE` | Database unreachable; safe to retry | `outage_test`, `platform/httpx`, `compose-check.sh` |
 
 ## How we know the tests work
 

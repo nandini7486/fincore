@@ -147,6 +147,13 @@ See [blueprint §9](docs/FINCORE_PROJECT_BLUEPRINT.md#9-ai-intelligence-service-
 - Every response carries an `X-Request-ID` (client-supplied if well-formed,
   otherwise generated). The same ID appears in logs, error bodies and audit records.
 - Errors use one envelope: `{"error": {"code", "message", "request_id"}}`.
+- Request bodies are strict: exactly one JSON object, exact lower-case keys,
+  no duplicate keys, nothing after the object; repeated `limit`/`cursor` are
+  refused. One body has one meaning, whoever parses it
+  ([ADR 0005](docs/decisions/0005-strict-json-request-bodies.md)).
+- If the database is unreachable, every route returns `503
+  DATABASE_UNAVAILABLE` with `Retry-After` within milliseconds (nothing was
+  sent to the database, so retrying is safe); `/healthz` stays `200`.
 - One structured JSON log line per request; headers and bodies are never logged.
 - Panics become a logged `500` without leaking details.
 - Graceful shutdown lets in-flight requests finish.
@@ -412,6 +419,16 @@ docs/
 ```
 
 ## Changelog
+
+- **Adversarial hardening (before V1.0.0):** 160+ new hostile-input and
+  failure tests. Fixed: JSON request smuggling (a duplicate `"amount"` key
+  charged ₹900 instead of ₹1; case-variant keys and trailing `}`/`]` were
+  accepted); concurrent `migrate up` raced and failed (now holds a PostgreSQL
+  advisory lock); an unreachable database returned `500` (now `503
+  DATABASE_UNAVAILABLE` + `Retry-After`); repeated query parameters were
+  silently resolved. `compose-check.sh` now stops and restarts PostgreSQL
+  under the running stack (40 checks). Documented limitation: unauthenticated
+  requests each write one audit row until rate limiting (Phase 7).
 
 - **V1.0.0 / Phase 6b — load test and release:** k6 load test
   (`devops/scripts/loadtest.{sh,js}`: steady, ramp, hot-account profiles)
