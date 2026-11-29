@@ -89,6 +89,13 @@ ALICE=$(token Alice alice@smoke.test USER)
 BOB=$(token Bob bob@smoke.test USER)
 MALLORY=$(token Mallory mallory@smoke.test USER)
 
+# Password login (ADR 0007): a signing key for the API, and a password for
+# alice, given on stdin so it never appears in argv or shell history.
+JWT_SIGNING_KEY=$("$WORK/fincorectl" jwt-key generate)
+export JWT_SIGNING_KEY
+ALICE_PW="smoke-test password $RANDOM$RANDOM"
+printf '%s\n' "$ALICE_PW" | "$WORK/fincorectl" user set-password -email alice@smoke.test >/dev/null
+
 echo "== start API on :$PORT"
 "$WORK/api" >"$WORK/api.log" 2>&1 &
 API_PID=$!
@@ -179,11 +186,34 @@ req GET /api/v1/notifications ""; expect "notifications without token -> 401" 40
 pending=$(psql "$DATABASE_URL" -Atc "SELECT count(*) FROM outbox_events WHERE processed_at IS NULL")
 if [ "$pending" = 0 ]; then pass "no undelivered outbox events"; else fail "$pending outbox events still pending"; fi
 
+echo "== password login and sessions"
+if printf 'short\n' | "$WORK/fincorectl" user set-password -email bob@smoke.test >/dev/null 2>&1; then
+  fail "fincorectl accepted a weak password"
+else pass "fincorectl refuses a weak password"; fi
+login() { printf '{"email":"%s","password":"%s"}' "$1" "$2"; }
+req POST /api/v1/auth/login "" "$(login alice@smoke.test "wrong password here")"; expect "wrong password -> 401" 401 .error.code INVALID_CREDENTIALS
+req POST /api/v1/auth/login "" "$(login nobody@smoke.test "$ALICE_PW")"; expect "unknown email -> same 401" 401 .error.code INVALID_CREDENTIALS
+req POST /api/v1/auth/login "" "$(login alice@smoke.test "$ALICE_PW")"; expect "login" 200 .token_type Bearer
+if grep -qi '^cache-control: no-store' <<<"$HDRS"; then pass "token response is not cacheable"; else fail "token response lacks Cache-Control: no-store"; fi
+ACCESS1=$(jq -r .access_token <<<"$BODY"); REFRESH1=$(jq -r .refresh_token <<<"$BODY")
+req GET /api/v1/me "$ACCESS1"; expect "access token authenticates" 200 .auth_method access_token
+req GET "/api/v1/accounts/$A" "$ACCESS1"; expect "access token reads alice's account" 200 .account_id "$A"
+req POST /api/v1/auth/refresh "" "{\"refresh_token\":\"$REFRESH1\"}"; expect "refresh rotates" 200 .token_type Bearer
+ACCESS2=$(jq -r .access_token <<<"$BODY"); REFRESH2=$(jq -r .refresh_token <<<"$BODY")
+req POST /api/v1/auth/refresh "" "{\"refresh_token\":\"$REFRESH1\"}"; expect "reusing the old refresh token -> 401" 401 .error.code REFRESH_TOKEN_REUSED
+req GET /api/v1/me "$ACCESS2"; expect "reuse ended every session (new access token revoked)" 401
+req POST /api/v1/auth/refresh "" "{\"refresh_token\":\"$REFRESH2\"}"; expect "reuse revoked the rotated refresh token" 401
+req GET /api/v1/me "$ALICE"; expect "alice's API token is unaffected" 200 .auth_method api_token
+req POST /api/v1/auth/login "" "$(login alice@smoke.test "$ALICE_PW")"; ACCESS3=$(jq -r .access_token <<<"$BODY")
+req POST /api/v1/auth/logout-all "$ACCESS3"; expect "logout everywhere" 204
+req GET /api/v1/me "$ACCESS3"; expect "access token dies immediately after logout-all" 401
+
 echo "== reconciliation"
 if "$WORK/fincorectl" reconcile >"$WORK/reconcile.txt"; then pass "fincorectl reconcile: books balance"; else fail "fincorectl reconcile: $(cat "$WORK/reconcile.txt")"; fi
 
 echo "== hygiene"
 if grep -q 'fct_' "$WORK/api.log" "$WORK/worker.log"; then fail "a token appeared in a server log"; else pass "no tokens in server or worker logs"; fi
+if grep -qE 'fcr_|eyJ|'"$ALICE_PW" "$WORK/api.log" "$WORK/worker.log"; then fail "a refresh token, access token or password appeared in a server log"; else pass "no refresh tokens, access tokens or passwords in logs"; fi
 
 echo
 echo "smoke: $PASS passed, $FAIL failed"

@@ -25,6 +25,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/nandini7486/fincore/backend/internal/auth"
 	"github.com/nandini7486/fincore/backend/internal/idempotency"
 	"github.com/nandini7486/fincore/backend/internal/notifications"
 	"github.com/nandini7486/fincore/backend/internal/outbox"
@@ -94,6 +95,15 @@ func cleanupLoop(ctx context.Context, pool *pgxpool.Pool, every time.Duration) {
 			slog.Error("idempotency cleanup failed", "err", err, "deleted", n)
 		case n > 0:
 			slog.Info("deleted expired idempotency records", "deleted", n)
+		}
+		// Expired refresh tokens are kept 7 days so a late reuse is still
+		// recognised as a reuse, then removed.
+		r, err := auth.DeleteExpiredRefreshTokens(ctx, pool, 7*24*time.Hour)
+		switch {
+		case err != nil && ctx.Err() == nil:
+			slog.Error("refresh token cleanup failed", "err", err)
+		case r > 0:
+			slog.Info("deleted expired refresh tokens", "deleted", r)
 		}
 		select {
 		case <-ctx.Done():

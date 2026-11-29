@@ -118,8 +118,10 @@ func TestAuthentication(t *testing.T) {
 		if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
 			t.Fatal(err)
 		}
-		if got != alice {
-			t.Fatalf("identity = %+v, want %+v", got, alice)
+		want := alice
+		want.AuthMethod = auth.AuthAPIToken
+		if got != want {
+			t.Fatalf("identity = %+v, want %+v", got, want)
 		}
 	})
 

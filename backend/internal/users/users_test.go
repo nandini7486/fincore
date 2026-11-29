@@ -39,7 +39,9 @@ func TestCreate(t *testing.T) {
 
 	// The token works, and only its hash is stored.
 	got, err := auth.LookupByToken(ctx, tdb.App, token)
-	if err != nil || got != id {
+	want := id
+	want.AuthMethod = auth.AuthAPIToken
+	if err != nil || got != want {
 		t.Fatalf("lookup = %+v, %v", got, err)
 	}
 	var stored []byte

@@ -41,16 +41,16 @@ func TestRequestMetrics(t *testing.T) {
 	send(http.MethodGet, "/api/v1/no/such/path/2", token)                                // unknown path under /api/v1
 	send(http.MethodDelete, "/healthz", "")                                              // 405
 	send("BREW", "/healthz", "")                                                         // unknown method -> "OTHER"
-	// A token-guessing attack shows up as 401s on /api/v1/*, not hidden in
-	// "unmatched", and random paths cannot add series.
+	// A 401 is labelled with the route it was aimed at (auth runs per
+	// route group), not hidden in "unmatched"; random paths add no series.
 
 	want := `
 # HELP fincore_http_requests_total HTTP requests by method, route pattern and status code.
 # TYPE fincore_http_requests_total counter
 fincore_http_requests_total{method="DELETE",route="unmatched",status="405"} 1
-fincore_http_requests_total{method="GET",route="/api/v1/*",status="401"} 1
 fincore_http_requests_total{method="GET",route="/api/v1/*",status="404"} 1
 fincore_http_requests_total{method="GET",route="/api/v1/me",status="200"} 1
+fincore_http_requests_total{method="GET",route="/api/v1/me",status="401"} 1
 fincore_http_requests_total{method="GET",route="/api/v1/payments/{paymentID}",status="404"} 2
 fincore_http_requests_total{method="GET",route="/healthz",status="200"} 2
 fincore_http_requests_total{method="GET",route="unmatched",status="404"} 1

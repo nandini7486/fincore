@@ -29,7 +29,7 @@ balance updates, and an append-only audit log — built in Go on PostgreSQL.
 | 4 | Failure injection and test hardening | ✅ Done |
 | 5 | Outbox, background worker, in-app notifications | ✅ Done |
 | 6 | Docker image, metrics, load test, V1 release | ✅ Done — **V1.0.0** |
-| 7 | Rate limiting, password login + JWT, login abuse protection | 🚧 7a rate limiting done; 7b JWT next |
+| 7 | Rate limiting, password login + JWT, login abuse protection | 🚧 7a rate limiting, 7b password login + JWT done; 7c next |
 
 Phase 2 is delivered in four PRs:
 
@@ -136,7 +136,11 @@ See [blueprint §9](docs/FINCORE_PROJECT_BLUEPRINT.md#9-ai-intelligence-service-
 |---|---|---|---|
 | `GET` | `/healthz` | — | Process is alive |
 | `GET` | `/readyz` | — | Database is reachable |
-| `GET` | `/api/v1/me` | Bearer token | Returns the authenticated user |
+| `POST` | `/api/v1/auth/login` | — (email + password) | Returns a 15-min access token and a 30-day refresh token |
+| `POST` | `/api/v1/auth/refresh` | — (refresh token) | Rotates: new access + refresh token; the old one is spent |
+| `POST` | `/api/v1/auth/logout` | — (refresh token) | Ends that session (always `204`) |
+| `POST` | `/api/v1/auth/logout-all` | Bearer token | Ends every session; outstanding access tokens stop at once |
+| `GET` | `/api/v1/me` | Bearer token | Returns the authenticated user and `auth_method` |
 | `POST` | `/api/v1/accounts` | Bearer token | Open an INR account (balance `0.00`, `ACTIVE`) |
 | `GET` | `/api/v1/accounts/{account_id}` | Bearer token, owner only | Account details and balance |
 | `POST` | `/api/v1/accounts/{account_id}/topups` | Bearer token, **admin** | Fund an account from the treasury |
@@ -197,6 +201,20 @@ See [blueprint §9](docs/FINCORE_PROJECT_BLUEPRINT.md#9-ai-intelligence-service-
   the same as the first (two index scans, ~0.3 ms on 200k payments). See
   [ADR 0002](docs/decisions/0002-keyset-pagination-for-history.md).
 - `limit` 1-100 (default 20); invalid `limit` or `cursor` returns `400`.
+
+**Password login (Phase 7b, [ADR 0007](docs/decisions/0007-password-login-and-jwt.md))**
+
+- Passwords are argon2id hashes (12–256 bytes), set by an operator:
+  `fincorectl user set-password -email E` reads the password from stdin.
+- `POST /api/v1/auth/login` returns a **15-minute JWT access token** (Ed25519)
+  and a **30-day refresh token**. Every failure is the same `401
+  INVALID_CREDENTIALS`, and takes the same time.
+- Refresh tokens are **single use**. Presenting a spent one means it was
+  copied: **every session of the user ends**, including issued access tokens.
+- `logout-all` and password changes revoke access tokens **immediately**
+  (`users.auth_version`), not when they expire. Roles are read live.
+- Needs `JWT_SIGNING_KEY` (`fincorectl jwt-key generate`); without it, login
+  returns `503 LOGIN_NOT_CONFIGURED` and API tokens still work.
 
 **Authentication (V1)**
 
@@ -315,6 +333,7 @@ PowerShell: use `$env:DATABASE_URL = "postgres://..."` instead of `export`.
 | `DATABASE_URL` | — (required) | PostgreSQL connection string |
 | `HTTP_ADDR` | `:8080` | Listen address |
 | `METRICS_ADDR` | API `:9090`, worker `:9091` | Internal `/metrics` listener; `off` disables |
+| `JWT_SIGNING_KEY` | — (login disabled) | Base64 Ed25519 seed for access tokens; `fincorectl jwt-key generate` |
 | `RATE_LIMIT_AUTH_FAILURES_PER_MIN` / `_BURST` | `10` / `20` | Failed authentications per client IP |
 | `RATE_LIMIT_USER_PER_SEC` / `_BURST` | `50` / `100` | Authenticated requests per user |
 | `RATE_LIMIT_MONEY_PER_SEC` / `_BURST` | `10` / `20` | Payments + top-ups per user |
@@ -331,6 +350,8 @@ Commands:
 | `go run ./cmd/worker` | Run the outbox worker (notifications, key cleanup) |
 | `go run ./cmd/migrate up\|down\|reset\|status` | Manage migrations |
 | `go run ./cmd/fincorectl user create -name N -email E [-role ADMIN]` | Create a user and print its token |
+| `go run ./cmd/fincorectl user set-password -email E` | Set a password (read from stdin); ends the user's sessions |
+| `go run ./cmd/fincorectl jwt-key generate` | Print a new `JWT_SIGNING_KEY` |
 | `go run ./cmd/fincorectl reconcile [-json]` | Check the books balance; exit 0 OK, 1 problems found, 2 error |
 
 ## Test
@@ -431,6 +452,15 @@ docs/
 ```
 
 ## Changelog
+
+- **Phase 7b — password login + JWT:** migration 11 (`password_hash`,
+  `auth_version`, `refresh_tokens`); argon2id with bounded concurrency and
+  tamper-proof parsing; Ed25519 JWT access tokens (algorithm pinned twice);
+  rotating single-use refresh tokens where reuse ends every session;
+  immediate revocation through `auth_version`; login/refresh/logout/logout-all;
+  `fincorectl user set-password` (stdin) and `jwt-key generate`; worker cleans
+  up old refresh tokens. Smoke 50 checks, compose-check 48
+  ([ADR 0007](docs/decisions/0007-password-login-and-jwt.md)).
 
 - **Phase 7a — rate limiting:** bounded in-memory token buckets for auth
   failures per IP (refused unaudited beyond the limit, closing the V1

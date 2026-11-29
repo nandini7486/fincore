@@ -48,6 +48,8 @@ token() { dc run --rm -T fincorectl user create -name "$1" -email "$2" -role "$3
 echo "== build and start ($FINCORE_VERSION)"
 dc --profile tools down -v --remove-orphans >/dev/null 2>&1 || true
 dc build --quiet
+JWT_SIGNING_KEY=$(docker run --rm --entrypoint /app/fincorectl "fincore:$FINCORE_VERSION" jwt-key generate)
+export JWT_SIGNING_KEY
 dc up -d --wait --wait-timeout 120 postgres api worker
 
 echo "== containers"
@@ -111,6 +113,15 @@ dc start api >/dev/null 2>&1
 for _ in $(seq 1 50); do req GET /readyz ""; [ "$CODE" = 200 ] && break; sleep 0.2; done
 check "api restarts and is ready" '[ "$CODE" = 200 ]'
 req GET "/api/v1/accounts/$A" "$ALICE"; check "data survived the restart" '[ "$(jq -r .balance <<<"$BODY")" = 380.00 ]'
+
+echo "== password login in the deployed stack"
+check "fincorectl sets a password (stdin) as the app login" 'printf "compose check password 123\n" | dc run --rm -T fincorectl user set-password -email alice@compose.test >/dev/null 2>&1'
+req POST /api/v1/auth/login "" '{"email":"alice@compose.test","password":"compose check password 123"}'
+check "login returns tokens" '[ "$CODE" = 200 ] && [ "$(jq -r .token_type <<<"$BODY")" = Bearer ]'
+ACCESS=$(jq -r .access_token <<<"$BODY")
+req GET /api/v1/me "$ACCESS"; check "access token authenticates" '[ "$CODE" = 200 ] && [ "$(jq -r .auth_method <<<"$BODY")" = access_token ]'
+req POST /api/v1/auth/logout-all "$ACCESS"; req GET /api/v1/me "$ACCESS"
+check "logout-all revokes the access token at once" '[ "$CODE" = 401 ]'
 
 echo "== rate limiting in the deployed stack"
 AUDIT0=$(dc exec -T postgres psql -U fincore -d fincore -tAc "SELECT count(*) FROM audit_log WHERE action = 'auth.failure'")

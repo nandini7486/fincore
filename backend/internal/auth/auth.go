@@ -33,7 +33,18 @@ type Identity struct {
 	Name   string `json:"name"`
 	Email  string `json:"email"`
 	Role   Role   `json:"role"`
+	// AuthMethod is how the request authenticated: an API token or a JWT
+	// access token from login.
+	AuthMethod AuthMethod `json:"auth_method"`
 }
+
+// AuthMethod is how a request authenticated.
+type AuthMethod string
+
+const (
+	AuthAPIToken    AuthMethod = "api_token"
+	AuthAccessToken AuthMethod = "access_token"
+)
 
 const tokenPrefix = "fct_"
 
@@ -69,6 +80,7 @@ func LookupByToken(ctx context.Context, q db.DBTX, token string) (Identity, erro
 	if err != nil {
 		return Identity{}, fmt.Errorf("lookup token: %w", err)
 	}
+	id.AuthMethod = AuthAPIToken
 	return id, nil
 }
 

@@ -28,6 +28,9 @@ type Deps struct {
 	Metrics *metrics.HTTP
 	// Limits are the rate limiters; the zero value disables them.
 	Limits Limits
+	// Signer issues and verifies JWT access tokens. Nil disables password
+	// login (API tokens still work).
+	Signer *auth.Signer
 }
 
 // NewRouter builds the HTTP handler.
@@ -53,21 +56,34 @@ func NewRouter(d Deps) http.Handler {
 	r.Get("/readyz", readyz(d.DB))
 
 	r.Route("/api/v1", func(r chi.Router) {
-		r.Use(auth.Middleware(d.DB, auth.Options{
-			FailureLimit: d.Limits.AuthFailures,
-			OnLimited:    func(*http.Request) { d.Metrics.RateLimited("auth_failure") },
-		}))
-		r.Use(limitUser(d.Limits.PerUser, "user", d.Metrics))
-		money := limitUser(d.Limits.MoneyWrites, "money_write", d.Metrics)
-		r.Get("/me", me)
-		r.Post("/accounts", createAccount(d.DB))
-		r.Get("/accounts/{accountID}", getAccount(d.DB))
-		r.With(auth.RequireRole(d.DB, auth.RoleAdmin), money).
-			Post("/accounts/{accountID}/topups", createTopUp(d.DB))
-		r.With(money).Post("/payments", createPayment(d.DB))
-		r.Get("/payments/{paymentID}", getPayment(d.DB))
-		r.Get("/accounts/{accountID}/payments", accountPayments(d.DB))
-		r.Get("/notifications", listNotifications(d.DB))
+		a := authDeps{db: d.DB, signer: d.Signer, failures: d.Limits.AuthFailures, metrics: d.Metrics}
+
+		// Public: obtaining and ending sessions. Failures share the per-IP
+		// failure limit with bad bearer tokens (ADR 0006, ADR 0007).
+		r.Post("/auth/login", a.login)
+		r.Post("/auth/refresh", a.refresh)
+		r.Post("/auth/logout", a.logout)
+
+		// Everything else requires a bearer token (API token or access token).
+		r.Group(func(r chi.Router) {
+			r.Use(auth.Middleware(d.DB, auth.Options{
+				FailureLimit: d.Limits.AuthFailures,
+				OnLimited:    func(*http.Request) { d.Metrics.RateLimited("auth_failure") },
+				Signer:       d.Signer,
+			}))
+			r.Use(limitUser(d.Limits.PerUser, "user", d.Metrics))
+			money := limitUser(d.Limits.MoneyWrites, "money_write", d.Metrics)
+			r.Get("/me", me)
+			r.Post("/auth/logout-all", a.logoutAll)
+			r.Post("/accounts", createAccount(d.DB))
+			r.Get("/accounts/{accountID}", getAccount(d.DB))
+			r.With(auth.RequireRole(d.DB, auth.RoleAdmin), money).
+				Post("/accounts/{accountID}/topups", createTopUp(d.DB))
+			r.With(money).Post("/payments", createPayment(d.DB))
+			r.Get("/payments/{paymentID}", getPayment(d.DB))
+			r.Get("/accounts/{accountID}/payments", accountPayments(d.DB))
+			r.Get("/notifications", listNotifications(d.DB))
+		})
 	})
 
 	return r
