@@ -103,9 +103,10 @@ sub-router before a specific route matched (a `401`, or an unknown path under
 devops/scripts/compose-check.sh
 ```
 
-Builds the image, starts its own Compose project on separate ports, runs 30
-checks (containers, privileges, API, metrics, reconcile, graceful stop and
-restart) and deletes everything on exit. CI runs it on every push.
+Builds the image, starts its own Compose project on separate ports, runs 44
+checks (containers, privileges, API, metrics, rate limiting, reconcile,
+graceful stop and restart, and stopping PostgreSQL under the running stack)
+and deletes everything on exit. CI runs it on every push.
 
 ## Stop / reset
 

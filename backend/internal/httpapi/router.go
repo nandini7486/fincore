@@ -26,6 +26,8 @@ type Deps struct {
 	// Metrics, if set, records request counts and latency. /metrics itself
 	// is served on a separate internal listener, not by this router.
 	Metrics *metrics.HTTP
+	// Limits are the rate limiters; the zero value disables them.
+	Limits Limits
 }
 
 // NewRouter builds the HTTP handler.
@@ -51,13 +53,18 @@ func NewRouter(d Deps) http.Handler {
 	r.Get("/readyz", readyz(d.DB))
 
 	r.Route("/api/v1", func(r chi.Router) {
-		r.Use(auth.Middleware(d.DB))
+		r.Use(auth.Middleware(d.DB, auth.Options{
+			FailureLimit: d.Limits.AuthFailures,
+			OnLimited:    func(*http.Request) { d.Metrics.RateLimited("auth_failure") },
+		}))
+		r.Use(limitUser(d.Limits.PerUser, "user", d.Metrics))
+		money := limitUser(d.Limits.MoneyWrites, "money_write", d.Metrics)
 		r.Get("/me", me)
 		r.Post("/accounts", createAccount(d.DB))
 		r.Get("/accounts/{accountID}", getAccount(d.DB))
-		r.With(auth.RequireRole(d.DB, auth.RoleAdmin)).
+		r.With(auth.RequireRole(d.DB, auth.RoleAdmin), money).
 			Post("/accounts/{accountID}/topups", createTopUp(d.DB))
-		r.Post("/payments", createPayment(d.DB))
+		r.With(money).Post("/payments", createPayment(d.DB))
 		r.Get("/payments/{paymentID}", getPayment(d.DB))
 		r.Get("/accounts/{accountID}/payments", accountPayments(d.DB))
 		r.Get("/notifications", listNotifications(d.DB))

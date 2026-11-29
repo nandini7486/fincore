@@ -50,9 +50,10 @@ const UnmatchedRoute = "unmatched"
 
 // HTTP records request counts, latency and in-flight requests.
 type HTTP struct {
-	requests *prometheus.CounterVec
-	duration *prometheus.HistogramVec
-	inFlight prometheus.Gauge
+	requests    *prometheus.CounterVec
+	duration    *prometheus.HistogramVec
+	inFlight    prometheus.Gauge
+	rateLimited *prometheus.CounterVec
 }
 
 // NewHTTP registers the HTTP metrics on reg.
@@ -73,9 +74,20 @@ func NewHTTP(reg prometheus.Registerer) *HTTP {
 			Name: "fincore_http_requests_in_flight",
 			Help: "HTTP requests currently being served.",
 		}),
+		rateLimited: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "fincore_rate_limited_total",
+			Help: "Requests refused with 429, by limit (auth_failure, user, money_write).",
+		}, []string{"limit"}),
 	}
-	reg.MustRegister(h.requests, h.duration, h.inFlight)
+	reg.MustRegister(h.requests, h.duration, h.inFlight, h.rateLimited)
 	return h
+}
+
+// RateLimited counts a request refused by the named limit. Nil-safe.
+func (h *HTTP) RateLimited(limit string) {
+	if h != nil {
+		h.rateLimited.WithLabelValues(limit).Inc()
+	}
 }
 
 // Middleware must run inside the chi router (r.Use) so the matched route

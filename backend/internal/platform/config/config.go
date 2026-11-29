@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"time"
@@ -17,9 +18,23 @@ type Config struct {
 	// metricsAddr is METRICS_ADDR as given; see MetricsListenAddr.
 	metricsAddr string
 
+	// Rate limits (ADR 0006). A rate or burst of 0 disables that limit.
+	RateLimit RateLimitConfig
+
 	// Worker settings (cmd/worker).
 	WorkerPollInterval time.Duration // how often to look for outbox events
 	CleanupInterval    time.Duration // how often to delete expired idempotency keys
+}
+
+// RateLimitConfig holds the API's rate limits.
+type RateLimitConfig struct {
+	AuthFailuresPerMin float64 // failed authentications per client IP per minute
+	AuthFailuresBurst  int
+	UserPerSec         float64 // authenticated requests per user per second
+	UserBurst          int
+	MoneyPerSec        float64 // payments + top-ups per user per second
+	MoneyBurst         int
+	MaxKeys            int // buckets kept per limiter (memory bound)
 }
 
 // Load reads configuration from the environment. DATABASE_URL is required.
@@ -33,6 +48,13 @@ func Load() (Config, error) {
 
 		WorkerPollInterval: time.Second,
 		CleanupInterval:    time.Minute,
+
+		RateLimit: RateLimitConfig{
+			AuthFailuresPerMin: 10, AuthFailuresBurst: 20,
+			UserPerSec: 50, UserBurst: 100,
+			MoneyPerSec: 10, MoneyBurst: 20,
+			MaxKeys: 100_000,
+		},
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, fmt.Errorf("DATABASE_URL is required")
@@ -57,6 +79,40 @@ func Load() (Config, error) {
 				return Config{}, fmt.Errorf("%s must be a positive duration such as 1s or 500ms, got %q", d.key, v)
 			}
 			*d.dst = dur
+		}
+	}
+	for _, f := range []struct {
+		key string
+		dst *float64
+	}{
+		{"RATE_LIMIT_AUTH_FAILURES_PER_MIN", &cfg.RateLimit.AuthFailuresPerMin},
+		{"RATE_LIMIT_USER_PER_SEC", &cfg.RateLimit.UserPerSec},
+		{"RATE_LIMIT_MONEY_PER_SEC", &cfg.RateLimit.MoneyPerSec},
+	} {
+		if v := os.Getenv(f.key); v != "" {
+			x, err := strconv.ParseFloat(v, 64)
+			if err != nil || x < 0 || math.IsNaN(x) || math.IsInf(x, 0) {
+				return Config{}, fmt.Errorf("%s must be a number >= 0 (0 disables), got %q", f.key, v)
+			}
+			*f.dst = x
+		}
+	}
+	for _, f := range []struct {
+		key string
+		dst *int
+		min int
+	}{
+		{"RATE_LIMIT_AUTH_FAILURES_BURST", &cfg.RateLimit.AuthFailuresBurst, 0},
+		{"RATE_LIMIT_USER_BURST", &cfg.RateLimit.UserBurst, 0},
+		{"RATE_LIMIT_MONEY_BURST", &cfg.RateLimit.MoneyBurst, 0},
+		{"RATE_LIMIT_MAX_KEYS", &cfg.RateLimit.MaxKeys, 1},
+	} {
+		if v := os.Getenv(f.key); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < f.min {
+				return Config{}, fmt.Errorf("%s must be a whole number >= %d, got %q", f.key, f.min, v)
+			}
+			*f.dst = n
 		}
 	}
 	return cfg, nil

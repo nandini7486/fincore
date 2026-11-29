@@ -54,6 +54,7 @@ CI runs 1-5 on every push and pull request.
 | End-to-end | `devops/scripts/smoke.sh` | The real binaries work together |
 | Load | `devops/scripts/loadtest.sh` | Correctness under load (0 unexpected responses, clean reconcile) and the steady p99 guard; see [performance](performance/README.md) |
 | Adversarial | `httpapi/adversarial_test.go`, `httpapi/outage_test.go`, `migrations/concurrent_test.go`, `platform/httpx` | Hostile inputs never reach money code and never write: JSON smuggling, malformed bodies, 30 hostile amounts, hostile path IDs, keys, credentials, pagination; treasury unreachable; overflow fails atomically; database unreachable → fast 503; concurrent migrations; bounded cost of unauthenticated requests |
+| Rate limiting | `internal/ratelimit`, `httpapi/ratelimit_test.go`, `compose-check.sh` | Exact burst/refill on a fake clock, memory bound, LRU never resets a busy key, concurrency-exact; unaudited refusals; valid tokens never blocked by IP; refused payments keep their key; no auth bypass |
 | Deployment | `devops/scripts/compose-check.sh` | The image and Compose stack work; the app login cannot modify ledger/audit rows (checks confirmed to fail when run as the owner) |
 
 ## Adversarial findings (2026-11-29)
@@ -66,7 +67,7 @@ Tests written to break the system, run before any fix. What they found:
 | Two `migrate up` at once on an empty database: one failed part-way (`duplicate key … pg_type_typname_nsp_index`) in 3 of 5 runs | High (a deploy or replica start fails) | goose PostgreSQL session lock (advisory lock) | 30/30 races of 4 runners pass; removing the lock is caught |
 | Database unreachable: every route answered `500 INTERNAL` | Medium (clients could not tell a safe retry from a bug) | `503 DATABASE_UNAVAILABLE` + `Retry-After` for connection failures, centrally | Unit test with a real `ConnectError`, router test, compose outage test |
 | `?limit=5&limit=500` used the first value silently | Low (parameter pollution) | Repeated `limit`/`cursor` → `400` | Mutation caught (with two *valid* cursors) |
-| Each unauthenticated request writes one row to the append-only audit log | Known limitation | Rate limiting, Phase 7 | Test pins the cost to exactly 1 row and no other table |
+| Each unauthenticated request writes one row to the append-only audit log | Known limitation in V1 | **Fixed in 7a:** failures beyond 20 per IP are refused unaudited ([ADR 0006](decisions/0006-rate-limiting.md)) | 53 bad tokens → 3 audit rows (unit); 40 → 20 in the deployed stack |
 
 Checked and found safe: Unicode digits, NUL bytes, exponents and other
 hostile amounts (ASCII-only parser); SQL-shaped and malformed path IDs
@@ -113,6 +114,7 @@ with the same `Idempotency-Key` and expects a fresh `201`, charged once.
 | `409` | `Idempotency-Key` reused for a different request | `idempotency_test` |
 | `422` | Business rule failed, stored as FAILED | `payments_test`, `idempotency_test` |
 | `499` | Client disconnected (logged only) | `failure_test` |
+| `429` + `RATE_LIMITED` | Rate limit; `Retry-After` set | `httpapi/ratelimit_test.go`, `compose-check.sh` |
 | `500` | Unexpected failure, rolled back | `failure_test`, `middleware_test` (panic) |
 | `503` | Lock or statement timeout, safe to retry | `idempotency_test`, `payments` (`ErrBusy`) |
 | `503` + `DATABASE_UNAVAILABLE` | Database unreachable; safe to retry | `outage_test`, `platform/httpx`, `compose-check.sh` |

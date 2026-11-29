@@ -17,6 +17,11 @@ export POSTGRES_PORT=55489 API_PORT=18380 API_METRICS_PORT=19390 WORKER_METRICS_
 export FINCORE_VERSION=${FINCORE_VERSION:-loadtest}
 export API_DB_MAX_CONNS=${API_DB_MAX_CONNS:-10}
 USERS=${LOAD_USERS:-50}
+# The load test measures capacity, not the rate limiter: 50 simulated users
+# at up to 2,000 req/s would exceed the per-user defaults (ADR 0006), so the
+# per-user and money limits are raised for the run. Auth-failure limits stay.
+export RATE_LIMIT_USER_PER_SEC=${RATE_LIMIT_USER_PER_SEC:-100000} RATE_LIMIT_USER_BURST=${RATE_LIMIT_USER_BURST:-100000}
+export RATE_LIMIT_MONEY_PER_SEC=${RATE_LIMIT_MONEY_PER_SEC:-100000} RATE_LIMIT_MONEY_BURST=${RATE_LIMIT_MONEY_BURST:-100000}
 K6_IMAGE=${K6_IMAGE:-grafana/k6:2.4.0}
 OUT="$ROOT/docs/performance/results/$(date +%Y-%m-%d)-$PROFILE-pool$API_DB_MAX_CONNS"
 WORK=$(mktemp -d)
@@ -96,6 +101,7 @@ RECONCILE=$(dc run --rm -T fincorectl reconcile 2>&1) && REC_OK=yes || REC_OK=NO
   echo "k6:               $(docker run --rm "$K6_IMAGE" version | head -1)"
   echo "postgres:         $(sql 'SHOW server_version'), default config"
   echo "api pool size:    $API_DB_MAX_CONNS (DB_MAX_CONNS)"
+  echo "rate limits:      per-user $RATE_LIMIT_USER_PER_SEC/s, money $RATE_LIMIT_MONEY_PER_SEC/s (raised for the load test)"
   echo "users/accounts:   $USERS"
   echo "load generator:   same machine as the stack (k6 in Docker, host network)"
   echo

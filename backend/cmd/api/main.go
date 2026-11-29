@@ -17,6 +17,7 @@ import (
 	"github.com/nandini7486/fincore/backend/internal/platform/config"
 	"github.com/nandini7486/fincore/backend/internal/platform/db"
 	"github.com/nandini7486/fincore/backend/internal/platform/metrics"
+	"github.com/nandini7486/fincore/backend/internal/ratelimit"
 )
 
 func main() {
@@ -68,7 +69,7 @@ func run() error {
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           httpapi.NewRouter(httpapi.Deps{DB: pool, Metrics: metrics.NewHTTP(reg)}),
+		Handler:           httpapi.NewRouter(httpapi.Deps{DB: pool, Metrics: metrics.NewHTTP(reg), Limits: limits(cfg.RateLimit)}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -77,7 +78,7 @@ func run() error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("api listening", "addr", cfg.HTTPAddr, "version", metrics.Version)
+		slog.Info("api listening", "addr", cfg.HTTPAddr, "version", metrics.Version, "rate_limits", cfg.RateLimit)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -96,6 +97,15 @@ func run() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
+}
+
+// limits builds the API's rate limiters from configuration.
+func limits(c config.RateLimitConfig) httpapi.Limits {
+	return httpapi.Limits{
+		AuthFailures: ratelimit.New(c.AuthFailuresPerMin/60, c.AuthFailuresBurst, c.MaxKeys),
+		PerUser:      ratelimit.New(c.UserPerSec, c.UserBurst, c.MaxKeys),
+		MoneyWrites:  ratelimit.New(c.MoneyPerSec, c.MoneyBurst, c.MaxKeys),
+	}
 }
 
 // readyzURL is the local /readyz URL for an HTTP_ADDR such as ":8080".

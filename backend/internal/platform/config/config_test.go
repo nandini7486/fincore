@@ -19,3 +19,41 @@ func TestMetricsListenAddr(t *testing.T) {
 		}
 	}
 }
+
+func TestRateLimitConfig(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://x")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := RateLimitConfig{AuthFailuresPerMin: 10, AuthFailuresBurst: 20, UserPerSec: 50, UserBurst: 100, MoneyPerSec: 10, MoneyBurst: 20, MaxKeys: 100_000}
+	if cfg.RateLimit != want {
+		t.Fatalf("defaults = %+v, want %+v", cfg.RateLimit, want)
+	}
+
+	t.Setenv("RATE_LIMIT_USER_PER_SEC", "0") // disables
+	t.Setenv("RATE_LIMIT_MONEY_PER_SEC", "2.5")
+	t.Setenv("RATE_LIMIT_MAX_KEYS", "500")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RateLimit.UserPerSec != 0 || cfg.RateLimit.MoneyPerSec != 2.5 || cfg.RateLimit.MaxKeys != 500 {
+		t.Fatalf("overrides not applied: %+v", cfg.RateLimit)
+	}
+
+	for key, bad := range map[string]string{
+		"RATE_LIMIT_USER_PER_SEC":          "-1",
+		"RATE_LIMIT_MONEY_PER_SEC":         "NaN",
+		"RATE_LIMIT_AUTH_FAILURES_PER_MIN": "fast",
+		"RATE_LIMIT_USER_BURST":            "1.5",
+		"RATE_LIMIT_MAX_KEYS":              "0",
+	} {
+		t.Run(key+"="+bad, func(t *testing.T) {
+			t.Setenv(key, bad)
+			if _, err := Load(); err == nil {
+				t.Fatalf("%s=%q accepted", key, bad)
+			}
+		})
+	}
+}

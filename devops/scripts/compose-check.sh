@@ -112,6 +112,16 @@ for _ in $(seq 1 50); do req GET /readyz ""; [ "$CODE" = 200 ] && break; sleep 0
 check "api restarts and is ready" '[ "$CODE" = 200 ]'
 req GET "/api/v1/accounts/$A" "$ALICE"; check "data survived the restart" '[ "$(jq -r .balance <<<"$BODY")" = 380.00 ]'
 
+echo "== rate limiting in the deployed stack"
+AUDIT0=$(dc exec -T postgres psql -U fincore -d fincore -tAc "SELECT count(*) FROM audit_log WHERE action = 'auth.failure'")
+codes=""
+for _ in $(seq 1 40); do req GET /api/v1/me "fct_forged_$RANDOM"; codes="$codes $CODE"; done
+AUDIT1=$(dc exec -T postgres psql -U fincore -d fincore -tAc "SELECT count(*) FROM audit_log WHERE action = 'auth.failure'")
+check "bad tokens turn into 429 after the burst" 'grep -q 429 <<<"$codes"'
+check "audit log stops growing once limited ($((AUDIT1 - AUDIT0)) rows for 40 bad tokens)" '[ $((AUDIT1 - AUDIT0)) -le 20 ]'
+req GET /api/v1/me "$ALICE"; check "a valid token from the same client still works" '[ "$CODE" = 200 ]'
+check "429s are counted in metrics" '[ "$(metric "$API_METRICS_PORT" "fincore_rate_limited_total{limit=\"auth_failure\"}")" -ge 20 ]'
+
 echo "== database outage and recovery"
 api_id=$(dc ps -q api); worker_id=$(dc ps -q worker)
 dc stop -t 10 postgres >/dev/null 2>&1
