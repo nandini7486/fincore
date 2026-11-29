@@ -5,7 +5,9 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -253,6 +255,13 @@ func TestReconcileDuringConcurrentPayments(t *testing.T) {
 	b := newBooks(t)
 	b.move(payments.CreateTopUp, payments.Request{ReceiverID: b.bobAcct, Amount: 100000, Currency: "INR", InitiatedBy: b.admin})
 
+	// Two goroutines transfer in opposite directions while reconcile runs
+	// repeatedly. The test keeps going until both conditions hold, so it
+	// proves overlap regardless of how fast this machine is: at least 25
+	// reconcile runs, and at least 50 transfers committed while they ran.
+	const minRuns, minTransfers = 25, 50
+	before := b.run().PaymentsChecked
+	var committed atomic.Int64
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	for _, pair := range [][3]string{{b.alice, b.aliceAcct, b.bobAcct}, {b.bob, b.bobAcct, b.aliceAcct}} {
@@ -266,19 +275,29 @@ func TestReconcileDuringConcurrentPayments(t *testing.T) {
 				default:
 				}
 				b.move(payments.CreateTransfer, payments.Request{SenderID: pair[1], ReceiverID: pair[2], Amount: 1, Currency: "INR", InitiatedBy: pair[0]})
+				committed.Add(1)
 			}
 		}()
 	}
-	for i := 0; i < 25; i++ {
+	deadline := time.Now().Add(20 * time.Second)
+	runs := 0
+	for ; runs < minRuns || committed.Load() < minTransfers; runs++ {
+		if time.Now().After(deadline) {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("after 20s: %d reconcile runs, %d transfers; want at least %d and %d", runs, committed.Load(), minRuns, minTransfers)
+		}
 		if rep := b.run(); !rep.OK() {
 			close(stop)
 			wg.Wait()
-			t.Fatalf("run %d reported a false problem during concurrent payments: %+v", i, rep)
+			t.Fatalf("run %d reported a false problem during concurrent payments: %+v", runs, rep)
 		}
 	}
 	close(stop)
 	wg.Wait()
-	if rep := b.run(); !rep.OK() || rep.PaymentsChecked < 10 {
-		t.Fatalf("final report = %+v", rep)
+	// Every committed transfer is counted, and the books still balance.
+	if rep := b.run(); !rep.OK() || rep.PaymentsChecked != before+committed.Load() {
+		t.Fatalf("final report = %+v, want OK with %d payments", rep, before+committed.Load())
 	}
+	t.Logf("%d reconcile runs overlapped %d committed transfers", runs, committed.Load())
 }
