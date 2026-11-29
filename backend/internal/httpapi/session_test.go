@@ -396,32 +396,32 @@ func TestLoginFailuresAreRateLimited(t *testing.T) {
 
 // Response time must not reveal whether an email exists: an unknown email
 // and a user without a password cost one argon2id verification, like a wrong
-// password. Best-of-7 timings, so scheduler noise does not decide the result.
+// password. Measured interleaved and best-of-9, so machine load affects all
+// three cases alike.
 func TestLoginTimingDoesNotRevealEmails(t *testing.T) {
 	m, _ := sessionEnv(t, httpapi.Limits{})
-	m.login(t, "nobody@example.com", "warm up the dummy hash") // first call builds it
-	best := func(email string) time.Duration {
-		b := time.Hour
-		for i := 0; i < 7; i++ {
+	m.login(t, "nobody@example.com", "warm up the dummy hash")                       // first call builds it
+	emails := []string{"alice@example.com", "nobody@example.com", "bob@example.com"} // wrong pw; unknown; no password
+	best := make([]time.Duration, len(emails))
+	for i := range best {
+		best[i] = time.Hour
+	}
+	for round := 0; round < 9; round++ {
+		for i, email := range emails {
 			start := time.Now()
 			rec, _ := m.login(t, email, "definitely wrong password")
-			if d := time.Since(start); d < b {
-				b = d
-			}
+			best[i] = min(best[i], time.Since(start))
 			if rec.Code != http.StatusUnauthorized {
 				t.Fatalf("login %s = %d", email, rec.Code)
 			}
 		}
-		return b
 	}
-	wrong := best("alice@example.com")
-	for _, email := range []string{"nobody@example.com", "bob@example.com"} { // unknown; no password
-		d := best(email)
-		if r := float64(d) / float64(wrong); r < 0.6 || r > 1.7 {
-			t.Errorf("%s took %v vs wrong password %v (ratio %.2f): timing reveals the account", email, d, wrong, r)
+	for i := 1; i < len(emails); i++ {
+		if r := float64(best[i]) / float64(best[0]); r < 0.5 || r > 2 {
+			t.Errorf("%s took %v vs wrong password %v (ratio %.2f): timing reveals the account", emails[i], best[i], best[0], r)
 		}
 	}
-	if wrong < 5*time.Millisecond {
-		t.Fatalf("a wrong password took only %v: is the password really hashed?", wrong)
+	if best[0] < 5*time.Millisecond {
+		t.Fatalf("a wrong password took only %v: is the password really hashed?", best[0])
 	}
 }

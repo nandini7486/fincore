@@ -151,25 +151,39 @@ func TestConcurrentHashingIsBounded(t *testing.T) {
 }
 
 // An unknown user costs the same as a wrong password (no email oracle).
+//
+// The guarantee is structural: the dummy hash uses exactly the parameters a
+// real hash uses, so verifying it is the same work. That is checked
+// deterministically. The timing check is a loose backstop, measured
+// interleaved (real, dummy, real, dummy, ...) and best-of-15, so a busy CI
+// machine slows both sides alike instead of biasing one phase.
 func TestDummyHashCostsTheSame(t *testing.T) {
 	ctx := context.Background()
 	h, _ := HashPassword(ctx, "correct horse battery")
 	burnDummyHash(ctx, "warm up") // first call builds the dummy
-	measure := func(f func()) time.Duration {
-		var best time.Duration = time.Hour
-		for i := 0; i < 5; i++ {
-			s := time.Now()
-			f()
-			if d := time.Since(s); d < best {
-				best = d
-			}
-		}
-		return best
+
+	real, err := parsePHC(h)
+	if err != nil {
+		t.Fatal(err)
 	}
-	real := measure(func() { _, _ = VerifyPassword(ctx, "wrong password!!", h) })
-	dummy := measure(func() { burnDummyHash(ctx, "wrong password!!") })
-	ratio := float64(dummy) / float64(real)
-	if ratio < 0.7 || ratio > 1.4 {
-		t.Fatalf("dummy verification %v vs real %v (ratio %.2f): timing reveals unknown users", dummy, real, ratio)
+	dummy, err := parsePHC(dummyHash)
+	if err != nil {
+		t.Fatalf("dummy hash does not parse: %v", err)
+	}
+	if dummy.m != real.m || dummy.t != real.t || dummy.p != real.p || len(dummy.key) != len(real.key) || len(dummy.salt) != len(real.salt) {
+		t.Fatalf("dummy params %+v differ from real %+v: unequal work reveals unknown users", dummy, real)
+	}
+
+	bestReal, bestDummy := time.Hour, time.Hour
+	for i := 0; i < 15; i++ {
+		s := time.Now()
+		_, _ = VerifyPassword(ctx, "wrong password!!", h)
+		bestReal = min(bestReal, time.Since(s))
+		s = time.Now()
+		burnDummyHash(ctx, "wrong password!!")
+		bestDummy = min(bestDummy, time.Since(s))
+	}
+	if r := float64(bestDummy) / float64(bestReal); r < 0.5 || r > 2 {
+		t.Fatalf("dummy verification %v vs real %v (ratio %.2f): timing reveals unknown users", bestDummy, bestReal, r)
 	}
 }
