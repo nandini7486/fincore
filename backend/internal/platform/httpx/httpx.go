@@ -4,8 +4,11 @@ package httpx
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nandini7486/fincore/backend/internal/platform/reqctx"
 )
@@ -56,6 +59,18 @@ func WriteInternalError(w http.ResponseWriter, r *http.Request, err error) {
 		reqctx.Logger(r.Context()).Warn("client disconnected before completion; work rolled back",
 			"err", err, "path", r.URL.Path)
 		WriteError(w, r, StatusClientClosedRequest, "CLIENT_CLOSED_REQUEST", "The client closed the request.")
+		return
+	}
+	// The database could not be reached at all: nothing was sent to it, so
+	// nothing happened and a retry is safe. That is a temporary outage
+	// (503 + Retry-After), not an unexpected fault. A connection lost in the
+	// middle of a transaction is not this case and stays a 500.
+	var connErr *pgconn.ConnectError
+	if errors.As(err, &connErr) {
+		reqctx.Logger(r.Context()).Error("database unreachable", "err", err, "path", r.URL.Path)
+		w.Header().Set("Retry-After", "2")
+		WriteError(w, r, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE",
+			"The service is temporarily unavailable. Nothing was changed; please retry.")
 		return
 	}
 	reqctx.Logger(r.Context()).Error("internal error", "err", err, "path", r.URL.Path)

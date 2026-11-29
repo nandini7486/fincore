@@ -3,7 +3,8 @@
 # (postgres -> migrate -> api + worker) and verifies it the way an operator
 # would. smoke.sh proves the application logic; this proves the packaging:
 # image, release-step migrations, least-privilege database login, internal
-# metrics, healthchecks, graceful stop and restart.
+# metrics, healthchecks, graceful stop and restart, and a database outage
+# with automatic recovery.
 #
 # Usage: devops/scripts/compose-check.sh
 # Requires: docker (with compose), curl, jq, uuidgen.
@@ -110,6 +111,35 @@ dc start api >/dev/null 2>&1
 for _ in $(seq 1 50); do req GET /readyz ""; [ "$CODE" = 200 ] && break; sleep 0.2; done
 check "api restarts and is ready" '[ "$CODE" = 200 ]'
 req GET "/api/v1/accounts/$A" "$ALICE"; check "data survived the restart" '[ "$(jq -r .balance <<<"$BODY")" = 380.00 ]'
+
+echo "== database outage and recovery"
+api_id=$(dc ps -q api); worker_id=$(dc ps -q worker)
+dc stop -t 10 postgres >/dev/null 2>&1
+T0=$(date +%s%N)
+req GET /readyz ""
+MS=$(( ($(date +%s%N) - T0) / 1000000 ))
+check "readyz -> 503 while the database is down (${MS} ms)" '[ "$CODE" = 503 ] && [ "$MS" -lt 5000 ]'
+req GET /healthz ""; check "healthz stays 200 (process alive, not restarted)" '[ "$CODE" = 200 ]'
+T0=$(date +%s%N)
+req POST /api/v1/payments "$ALICE" "$PAY" "$(uuidgen)"
+MS=$(( ($(date +%s%N) - T0) / 1000000 ))
+check "payment -> 503 DATABASE_UNAVAILABLE fast, no hang (${CODE} in ${MS} ms)" '[ "$CODE" = 503 ] && [ "$(jq -r .error.code <<<"$BODY")" = DATABASE_UNAVAILABLE ] && [ "$MS" -lt 10000 ]'
+sleep 3
+check "api did not crash or restart" '[ "$(dc ps -q api)" = "$api_id" ] && [ "$(docker inspect -f "{{.RestartCount}} {{.State.Running}}" "$api_id")" = "0 true" ]'
+check "worker did not crash or restart" '[ "$(dc ps -q worker)" = "$worker_id" ] && [ "$(docker inspect -f "{{.RestartCount}} {{.State.Running}}" "$worker_id")" = "0 true" ]'
+dc start postgres >/dev/null 2>&1
+for _ in $(seq 1 150); do req GET /readyz ""; [ "$CODE" = 200 ] && break; sleep 0.2; done
+check "api recovers by itself when the database returns" '[ "$CODE" = 200 ]'
+req GET "/api/v1/accounts/$A" "$ALICE"; check "no money lost or created by the outage (still 380.00)" '[ "$(jq -r .balance <<<"$BODY")" = 380.00 ]'
+req POST /api/v1/payments "$ALICE" "$PAY" "$(uuidgen)"; check "payments work again after recovery" '[ "$CODE" = 201 ]'
+for _ in $(seq 1 75); do
+  req GET /api/v1/notifications "$BOB"
+  [ "$(jq '.notifications | length' <<<"$BODY")" = 2 ] && break
+  sleep 0.2
+done
+check "worker recovered and delivered the new notification" '[ "$(jq ".notifications | length" <<<"$BODY")" = 2 ]'
+check "books still balance after the outage" 'dc run --rm -T fincorectl reconcile >/dev/null 2>&1'
+
 check "no bearer token in api or worker logs" '! dc logs --no-color api worker 2>&1 | grep -q "fct_"'
 
 echo
