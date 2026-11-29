@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Generates dashboards/fincore-overview.json (Grafana, provisioned).
+
+Dashboards are code: edit this file, run it, commit both. Every query here
+is checked against a live Prometheus by devops/scripts/monitoring-check.sh.
+"""
+import json
+import pathlib
+
+DS = {"type": "prometheus", "uid": "prometheus"}
+API = 'job="fincore-api"'
+panels, y = [], 0
+
+
+def row(title):
+    global y
+    panels.append({"type": "row", "title": title, "collapsed": False, "gridPos": {"h": 1, "w": 24, "x": 0, "y": y}, "panels": []})
+    y += 1
+
+
+def ts(title, targets, unit="short", w=8, h=8, x=0, desc=""):
+    panels.append({
+        "type": "timeseries", "title": title, "description": desc, "datasource": DS,
+        "gridPos": {"h": h, "w": w, "x": x, "y": y},
+        "targets": [{"refId": chr(65 + i), "expr": e, "legendFormat": l} for i, (e, l) in enumerate(targets)],
+        "fieldConfig": {"defaults": {"unit": unit, "custom": {"fillOpacity": 10}}, "overrides": []},
+        "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}},
+    })
+
+
+def stat(title, expr, x, w=4, unit="none", mappings=None, thresholds=None, legend="", text_mode="auto", desc=""):
+    panels.append({
+        "type": "stat", "title": title, "description": desc, "datasource": DS,
+        "gridPos": {"h": 4, "w": w, "x": x, "y": y},
+        "targets": [{"refId": "A", "expr": expr, "legendFormat": legend, "instant": True}],
+        "fieldConfig": {"defaults": {
+            "unit": unit, "mappings": mappings or [],
+            "thresholds": {"mode": "absolute", "steps": thresholds or [{"color": "green", "value": None}]},
+        }, "overrides": []},
+        "options": {"colorMode": "background", "graphMode": "none", "textMode": text_mode, "reduceOptions": {"calcs": ["lastNotNull"]}},
+    })
+
+
+def updown(v):
+    return [{"type": "value", "options": {"1": {"text": v[1], "color": "green"}, "0": {"text": v[0], "color": "red"}}}]
+
+
+row("Health")
+stat("Books", "fincore_reconcile_ok", 0, mappings=updown(("UNBALANCED", "Balanced")),
+     thresholds=[{"color": "red", "value": None}, {"color": "green", "value": 1}],
+     desc="Last periodic reconciliation (worker, every RECONCILE_INTERVAL). Red means money may be wrong: FinCoreBooksUnbalanced.")
+stat("Last reconciliation", "time() - fincore_reconcile_last_success_timestamp_seconds", 4, unit="s",
+     thresholds=[{"color": "green", "value": None}, {"color": "orange", "value": 600}, {"color": "red", "value": 900}])
+stat("API", f'up{{{API}}}', 8, mappings=updown(("DOWN", "UP")), thresholds=[{"color": "red", "value": None}, {"color": "green", "value": 1}])
+stat("Worker", 'up{job="fincore-worker"}', 12, mappings=updown(("DOWN", "UP")), thresholds=[{"color": "red", "value": None}, {"color": "green", "value": 1}])
+stat("Firing alerts", 'count(ALERTS{alertstate="firing"}) or vector(0)', 16,
+     thresholds=[{"color": "green", "value": None}, {"color": "red", "value": 1}])
+stat("Version", "fincore_build_info", 20, legend="{{component}} {{version}}", text_mode="name")
+y += 4
+
+row("Traffic and errors")
+ts("Requests per second by route", [(f'sum by (route) (rate(fincore_http_requests_total{{{API}}}[1m]))', "{{route}}")], "reqps")
+ts("Responses by status", [(f'sum by (status) (rate(fincore_http_requests_total{{{API}}}[1m]))', "{{status}}")], "reqps", x=8)
+ts("5xx ratio (5m)", [(f'job:fincore_http_5xx:ratio_rate5m{{{API}}}', "5xx ratio")], "percentunit", x=16,
+   desc="FinCoreHigh5xxRate fires above 1% for 5 minutes.")
+y += 8
+
+row("Latency")
+ts("API latency", [(f'histogram_quantile({q}, sum by (le) (rate(fincore_http_request_duration_seconds_bucket{{{API}}}[5m])))', f"p{int(q*100)}")
+                   for q in (0.5, 0.95, 0.99)], "s",
+   desc="Baseline p99 ~3 ms; knee ~20 ms at 1,300 req/s (docs/performance). FinCoreHighLatency: p99 > 250 ms for 10 min.")
+ts("p99 by route", [(f'histogram_quantile(0.99, sum by (le, route) (rate(fincore_http_request_duration_seconds_bucket{{{API}}}[5m])))', "{{route}}")], "s", x=8)
+ts("In-flight requests", [(f'fincore_http_requests_in_flight{{{API}}}', "in flight")], x=16)
+y += 8
+
+row("Money")
+ts("Payments by outcome", [(f'sum by (status) (rate(fincore_http_requests_total{{{API},method="POST",route="/api/v1/payments"}}[1m]))', "{{status}}")], "reqps", w=12,
+   desc="201 created (incl. replays), 422 business rule (insufficient funds...), 409 key reuse, 429 rate limited, 503 busy/unavailable.")
+ts("Top-ups by outcome", [(f'sum by (status) (rate(fincore_http_requests_total{{{API},method="POST",route="/api/v1/accounts/{{accountID}}/topups"}}[1m]))', "{{status}}")], "reqps", w=12, x=12)
+y += 8
+
+row("Database")
+ts("API connection pool", [(f'fincore_db_pool_acquired_conns{{{API}}}', "in use"), (f'fincore_db_pool_idle_conns{{{API}}}', "idle"),
+                           (f'fincore_db_pool_max_conns{{{API}}}', "max")], w=12)
+ts("Time waiting for a connection", [(f'rate(fincore_db_pool_acquire_wait_seconds_total{{{API}}}[1m])', "seconds waited per second")], "s", w=12, x=12,
+   desc="Rises when DB_MAX_CONNS is too small for the load. FinCoreDBPoolSaturated above 0.5 s/s for 10 min.")
+y += 8
+
+row("Outbox and notifications")
+ts("Pending events", [("fincore_outbox_pending_events", "pending"), ("fincore_outbox_failing_events", "failing")], w=8)
+ts("Oldest pending event", [("fincore_outbox_oldest_pending_age_seconds", "age")], "s", w=8, x=8,
+   desc="Notification lag. FinCoreOutboxLagging > 60 s, FinCoreOutboxStuck > 10 min.")
+ts("Events handled", [("sum by (event_type, result) (rate(fincore_outbox_events_handled_total[1m]))", "{{event_type}} {{result}}")], "ops", w=8, x=16)
+y += 8
+
+row("Security")
+ts("Requests refused by rate limits", [("sum by (limit) (rate(fincore_rate_limited_total[1m]))", "{{limit}}")], "reqps", w=12,
+   desc="auth_failure (bad tokens per IP), login_account (password attempts per account), user, money_write. ADR 0006/0008.")
+ts("401 Unauthenticated", [(f'sum by (route) (rate(fincore_http_requests_total{{{API},status="401"}}[1m]))', "{{route}}")], "reqps", w=12, x=12)
+y += 8
+
+row("Runtime")
+ts("Memory (resident)", [("process_resident_memory_bytes{job=~\"fincore-.*\"}", "{{job}}")], "bytes", w=12)
+ts("Goroutines", [("go_goroutines{job=~\"fincore-.*\"}", "{{job}}")], w=12, x=12)
+y += 8
+
+dash = {
+    "uid": "fincore-overview", "title": "FinCore overview", "tags": ["fincore"],
+    "schemaVersion": 39, "version": 1, "editable": False, "graphTooltip": 1,
+    "time": {"from": "now-30m", "to": "now"}, "refresh": "10s", "timezone": "browser",
+    "panels": panels,
+}
+out = pathlib.Path(__file__).parent / "dashboards" / "fincore-overview.json"
+out.write_text(json.dumps(dash, indent=2) + "\n")
+print(f"wrote {out.name}: {sum(1 for p in panels if p['type'] != 'row')} panels, "
+      f"{sum(len(p.get('targets', [])) for p in panels)} queries")

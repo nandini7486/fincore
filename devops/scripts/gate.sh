@@ -31,5 +31,11 @@ FINCORE_ADMIN_DATABASE_URL=$FINCORE_TEST_DATABASE_URL "$ROOT/devops/scripts/smok
 step "compose check (image + full stack)"
 "$ROOT/devops/scripts/compose-check.sh" 2>&1 | grep -E 'FAIL|compose-check:'; mark "${PIPESTATUS[0]}"
 
+step "monitoring lint (promtool, amtool, generated files)"
+"$ROOT/devops/scripts/monitoring-lint.sh" 2>&1 | grep -E 'FAILED|stale'; mark "${PIPESTATUS[0]}"
+
+step "monitoring check (stack, dashboards, real alerts end to end)"
+"$ROOT/devops/scripts/monitoring-check.sh" 2>&1 | grep -E 'FAIL|monitoring-check:'; mark "${PIPESTATUS[0]}"
+
 echo "== GATE $([ $fail = 0 ] && echo PASSED || echo FAILED)"
 exit $fail

@@ -142,7 +142,7 @@ func TestWorkerBinary(t *testing.T) {
 	logs := &syncBuffer{}
 	cmd := exec.Command(binary)
 	cmd.Env = append(os.Environ(), "DATABASE_URL="+tdb.DSN,
-		"WORKER_POLL_INTERVAL=100ms", "IDEMPOTENCY_CLEANUP_INTERVAL=200ms", "METRICS_ADDR=127.0.0.1:0")
+		"WORKER_POLL_INTERVAL=100ms", "IDEMPOTENCY_CLEANUP_INTERVAL=200ms", "RECONCILE_INTERVAL=200ms", "METRICS_ADDR=127.0.0.1:0")
 	cmd.Stdout, cmd.Stderr = logs, logs
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -179,12 +179,16 @@ func TestWorkerBinary(t *testing.T) {
 	if m == nil {
 		t.Fatalf("no metrics listener in logs:\n%s", logs.String())
 	}
-	res, err := http.Get("http://" + m[1] + "/metrics")
-	if err != nil {
-		t.Fatal(err)
+	scrape := func() string {
+		res, err := http.Get("http://" + m[1] + "/metrics")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		return string(b)
 	}
-	body, _ := io.ReadAll(res.Body)
-	res.Body.Close()
+	body := scrape()
 	for _, want := range []string{
 		`fincore_build_info{component="worker",version="dev"} 1`,
 		`fincore_outbox_events_handled_total{event_type="topup.succeeded",result="ok"} 1`,
@@ -192,9 +196,23 @@ func TestWorkerBinary(t *testing.T) {
 		"fincore_outbox_pending_events 0",
 		"fincore_outbox_backlog_scrape_error 0",
 	} {
-		if !strings.Contains(string(body), want) {
+		if !strings.Contains(body, want) {
 			t.Errorf("worker metrics missing %q", want)
 		}
+	}
+
+	// Periodic reconciliation: the books balance...
+	eventually(t, "reconcile ok", 5*time.Second, func() bool { return strings.Contains(scrape(), "fincore_reconcile_ok 1") })
+	// ...until someone changes a balance behind the ledger's back.
+	if _, err := tdb.Owner.Exec(ctx, `UPDATE accounts SET balance = balance + 1 WHERE id = $1`, bobAcct); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "reconcile detects the tampered balance", 5*time.Second, func() bool {
+		b := scrape()
+		return strings.Contains(b, "fincore_reconcile_ok 0") && strings.Contains(b, `fincore_reconcile_problems{kind="account_mismatch"} 1`)
+	})
+	if !strings.Contains(logs.String(), `"msg":"RECONCILIATION FOUND PROBLEMS"`) {
+		t.Errorf("imbalance not logged; logs:\n%s", logs.String())
 	}
 
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {

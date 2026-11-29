@@ -29,7 +29,8 @@ balance updates, and an append-only audit log — built in Go on PostgreSQL.
 | 4 | Failure injection and test hardening | ✅ Done |
 | 5 | Outbox, background worker, in-app notifications | ✅ Done |
 | 6 | Docker image, metrics, load test, V1 release | ✅ Done — **V1.0.0** |
-| 7 | Rate limiting, password login + JWT, login abuse protection | ✅ Done (7a, 7b, 7c) |
+| 7 | Rate limiting, password login + JWT, login abuse protection | ✅ Done (7a, 7b, 7c) — **v1.1.0** |
+| 8 | Prometheus + Grafana dashboards and alerts | 🚧 8a monitoring stack and alerts done; 8b SLOs next |
 
 Phase 2 is delivered in four PRs:
 
@@ -302,6 +303,18 @@ The API and worker connect as a least-privilege login that cannot modify
 ledger or audit rows. See [devops/README.md](devops/README.md) for the image,
 the start order, privileges and the metrics list.
 
+## Monitoring (Prometheus, Alertmanager, Grafana)
+
+```sh
+docker compose -f devops/docker-compose.yml --profile monitoring up -d --build --wait
+```
+
+Grafana at http://127.0.0.1:3000 (dashboard **FinCore overview**), 13 tested
+alerts including **"the books do not balance"** (the worker reconciles every
+5 minutes), and a runbook for each. See
+[devops/monitoring](devops/monitoring/README.md) and
+[ADR 0009](docs/decisions/0009-monitoring-and-alerting.md).
+
 ## Run locally (Go on the host)
 
 ```sh
@@ -348,6 +361,7 @@ PowerShell: use `$env:DATABASE_URL = "postgres://..."` instead of `export`.
 | `RATE_LIMIT_LOGIN_PER_ACCOUNT_PER_MIN` / `_BURST` | `1` / `10` | Password attempts per account, from any IP |
 | `RATE_LIMIT_MAX_KEYS` | `100000` | Buckets kept per limiter (memory bound); `0` rate or burst disables a limit |
 | `DB_MAX_CONNS` | `10` | Connection pool size |
+| `RECONCILE_INTERVAL` | `5m` | Worker: how often to reconcile the books and export `fincore_reconcile_*`; `off` disables |
 | `WORKER_POLL_INTERVAL` | `1s` | Worker: how often to look for outbox events |
 | `IDEMPOTENCY_CLEANUP_INTERVAL` | `1m` | Worker: how often to delete expired idempotency keys |
 
@@ -461,6 +475,15 @@ docs/
 ```
 
 ## Changelog
+
+- **Phase 8a — monitoring and alerts:** Prometheus v3.16.0, Alertmanager
+  v0.35.1 and Grafana 13.3.2 under a `monitoring` Compose profile; the worker
+  reconciles every 5 min and exports the result; 13 alerts with promtool unit
+  tests (generated, coverage- and runbook-checked) and inhibition; a generated
+  23-panel dashboard; `RUNBOOK.md`; `monitoring-lint.sh` and
+  `monitoring-check.sh` (real alerts driven end to end) in CI and the gate.
+  Load-test results no longer overwrite earlier runs
+  ([ADR 0009](docs/decisions/0009-monitoring-and-alerting.md)).
 
 - **Phase 7c — login abuse protection:** per-account throttling (reserve and
   refund, exact under concurrency, no success signal while throttled, no

@@ -1,0 +1,38 @@
+# Alertmanager for the local FinCore stack (ADR 0009).
+#
+# Locally alerts are visible in the Alertmanager UI (127.0.0.1:19093) and
+# Grafana, and go nowhere else. To deliver them, add a receiver, e.g.:
+#
+#   - name: oncall
+#     slack_configs:
+#       - api_url_file: /etc/alertmanager/secrets/slack_webhook
+#         channel: "#fincore-alerts"
+#         send_resolved: true
+#
+# and point the critical route at it. Keep webhook URLs and SMTP passwords in
+# files mounted at runtime, never in this file.
+route:
+  receiver: local
+  group_by: [alertname, job]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+    - matchers: [severity="critical"]
+      receiver: local
+      repeat_interval: 30m
+
+receivers:
+  - name: local
+
+# One outage, one page: while a process is down, the alerts that follow from
+# it are suppressed.
+inhibit_rules:
+  - source_matchers: [alertname="FinCoreWorkerDown"]
+    target_matchers: [alertname=~"FinCoreOutbox.*|FinCoreReconcileStale"]
+  - source_matchers: [alertname="FinCoreAPIDown"]
+    target_matchers: [alertname=~"FinCoreHigh5xxRate|FinCoreHighLatency|FinCoreDBPoolSaturated|FinCoreDatabaseUnavailable"]
+  - source_matchers: [alertname="FinCoreDatabaseUnavailable"]
+    target_matchers: [alertname=~"FinCoreHigh5xxRate|FinCoreHighLatency|FinCoreOutbox.*|FinCoreReconcileStale"]
+  - source_matchers: [alertname="FinCoreOutboxStuck"]
+    target_matchers: [alertname="FinCoreOutboxLagging"]

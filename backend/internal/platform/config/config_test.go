@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestMetricsListenAddr(t *testing.T) {
 	for _, tc := range []struct{ env, want string }{
@@ -57,5 +60,22 @@ func TestRateLimitConfig(t *testing.T) {
 				t.Fatalf("%s=%q accepted", key, bad)
 			}
 		})
+	}
+}
+
+func TestReconcileInterval(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://x")
+	for env, want := range map[string]time.Duration{"": 5 * time.Minute, "off": 0, "30s": 30 * time.Second} {
+		t.Setenv("RECONCILE_INTERVAL", env)
+		cfg, err := Load()
+		if err != nil || cfg.ReconcileInterval != want {
+			t.Errorf("RECONCILE_INTERVAL=%q: %v %v, want %v", env, cfg.ReconcileInterval, err, want)
+		}
+	}
+	for _, bad := range []string{"0s", "-1m", "soon"} {
+		t.Setenv("RECONCILE_INTERVAL", bad)
+		if _, err := Load(); err == nil {
+			t.Errorf("RECONCILE_INTERVAL=%q accepted", bad)
+		}
 	}
 }

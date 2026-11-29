@@ -86,3 +86,17 @@ jobs:
         env:
           FINCORE_VERSION: ci-${{ github.sha }}
         run: devops/scripts/compose-check.sh
+
+  monitoring:
+    # Alert rules are unit-tested (promtool), configs validated, generated
+    # files must be current; then the stack is started and real alerts are
+    # driven end to end (worker down, books unbalanced) into Alertmanager.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Monitoring lint
+        run: devops/scripts/monitoring-lint.sh
+      - name: Monitoring check
+        env:
+          FINCORE_VERSION: ci-${{ github.sha }}
+        run: devops/scripts/monitoring-check.sh

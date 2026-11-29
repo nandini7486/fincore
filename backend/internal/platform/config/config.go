@@ -28,6 +28,9 @@ type Config struct {
 	// Worker settings (cmd/worker).
 	WorkerPollInterval time.Duration // how often to look for outbox events
 	CleanupInterval    time.Duration // how often to delete expired idempotency keys
+	// ReconcileInterval is how often the worker reconciles the books and
+	// exports the result as metrics (RECONCILE_INTERVAL; "off" disables).
+	ReconcileInterval time.Duration
 }
 
 // RateLimitConfig holds the API's rate limits.
@@ -55,6 +58,7 @@ func Load() (Config, error) {
 
 		WorkerPollInterval: time.Second,
 		CleanupInterval:    time.Minute,
+		ReconcileInterval:  5 * time.Minute,
 
 		RateLimit: RateLimitConfig{
 			AuthFailuresPerMin: 10, AuthFailuresBurst: 20,
@@ -74,14 +78,18 @@ func Load() (Config, error) {
 		}
 		cfg.DBMaxConns = int32(n)
 	}
+	if os.Getenv("RECONCILE_INTERVAL") == "off" {
+		cfg.ReconcileInterval = 0
+	}
 	for _, d := range []struct {
 		key string
 		dst *time.Duration
 	}{
+		{"RECONCILE_INTERVAL", &cfg.ReconcileInterval},
 		{"WORKER_POLL_INTERVAL", &cfg.WorkerPollInterval},
 		{"IDEMPOTENCY_CLEANUP_INTERVAL", &cfg.CleanupInterval},
 	} {
-		if v := os.Getenv(d.key); v != "" {
+		if v := os.Getenv(d.key); v != "" && v != "off" {
 			dur, err := time.ParseDuration(v)
 			if err != nil || dur <= 0 {
 				return Config{}, fmt.Errorf("%s must be a positive duration such as 1s or 500ms, got %q", d.key, v)
