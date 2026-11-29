@@ -29,6 +29,7 @@ balance updates, and an append-only audit log — built in Go on PostgreSQL.
 | 4 | Failure injection and test hardening | ✅ Done |
 | 5 | Outbox, background worker, in-app notifications | ✅ Done |
 | 6 | Docker image, metrics, load test, V1 release | ✅ Done — **V1.0.0** |
+| 7 | Rate limiting, password login + JWT, login abuse protection | 🚧 7a rate limiting done; 7b JWT next |
 
 Phase 2 is delivered in four PRs:
 
@@ -151,6 +152,13 @@ See [blueprint §9](docs/FINCORE_PROJECT_BLUEPRINT.md#9-ai-intelligence-service-
   no duplicate keys, nothing after the object; repeated `limit`/`cursor` are
   refused. One body has one meaning, whoever parses it
   ([ADR 0005](docs/decisions/0005-strict-json-request-bodies.md)).
+- **Rate limits** ([ADR 0006](docs/decisions/0006-rate-limiting.md)), all
+  returning `429 RATE_LIMITED` with `Retry-After`:
+  - failed authentications per IP: 10/min, burst 20. Beyond that, failures are
+    refused **without** an audit row; valid tokens are never blocked;
+  - per user: 50 req/s, burst 100;
+  - payments and top-ups per user: 10/s, burst 20. A refused payment keeps
+    its `Idempotency-Key`, so a later retry charges once.
 - If the database is unreachable, every route returns `503
   DATABASE_UNAVAILABLE` with `Retry-After` within milliseconds (nothing was
   sent to the database, so retrying is safe); `/healthz` stays `200`.
@@ -307,6 +315,10 @@ PowerShell: use `$env:DATABASE_URL = "postgres://..."` instead of `export`.
 | `DATABASE_URL` | — (required) | PostgreSQL connection string |
 | `HTTP_ADDR` | `:8080` | Listen address |
 | `METRICS_ADDR` | API `:9090`, worker `:9091` | Internal `/metrics` listener; `off` disables |
+| `RATE_LIMIT_AUTH_FAILURES_PER_MIN` / `_BURST` | `10` / `20` | Failed authentications per client IP |
+| `RATE_LIMIT_USER_PER_SEC` / `_BURST` | `50` / `100` | Authenticated requests per user |
+| `RATE_LIMIT_MONEY_PER_SEC` / `_BURST` | `10` / `20` | Payments + top-ups per user |
+| `RATE_LIMIT_MAX_KEYS` | `100000` | Buckets kept per limiter (memory bound); `0` rate or burst disables a limit |
 | `DB_MAX_CONNS` | `10` | Connection pool size |
 | `WORKER_POLL_INTERVAL` | `1s` | Worker: how often to look for outbox events |
 | `IDEMPOTENCY_CLEANUP_INTERVAL` | `1m` | Worker: how often to delete expired idempotency keys |
@@ -419,6 +431,12 @@ docs/
 ```
 
 ## Changelog
+
+- **Phase 7a — rate limiting:** bounded in-memory token buckets for auth
+  failures per IP (refused unaudited beyond the limit, closing the V1
+  audit-log limitation), requests per user and money writes per user; `429` +
+  `Retry-After`; `fincore_rate_limited_total`; `RATE_LIMIT_*` settings;
+  `compose-check.sh` 44 checks ([ADR 0006](docs/decisions/0006-rate-limiting.md)).
 
 - **Adversarial hardening (before V1.0.0):** 160+ new hostile-input and
   failure tests. Fixed: JSON request smuggling (a duplicate `"amount"` key

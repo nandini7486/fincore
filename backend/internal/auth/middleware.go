@@ -3,25 +3,39 @@ package auth
 import (
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/nandini7486/fincore/backend/internal/audit"
 	"github.com/nandini7486/fincore/backend/internal/platform/db"
 	"github.com/nandini7486/fincore/backend/internal/platform/httpx"
+	"github.com/nandini7486/fincore/backend/internal/ratelimit"
 )
+
+// Options configures Middleware. The zero value means no failure limit.
+type Options struct {
+	// FailureLimit caps authentication failures per client IP. Beyond it a
+	// failure is answered 429 and is NOT audited: otherwise anyone could
+	// grow the append-only audit log without limit by sending bad tokens.
+	// Requests with a valid token are never refused here, so users behind a
+	// shared IP are not locked out by one misbehaving client.
+	FailureLimit *ratelimit.Limiter
+	// OnLimited is called when a failure is refused (metrics).
+	OnLimited func(r *http.Request)
+}
 
 // Middleware authenticates the bearer token and stores the Identity in the
 // request context. Failures return 401 and are audited (best effort).
-func Middleware(q db.DBTX) func(http.Handler) http.Handler {
+func Middleware(q db.DBTX, opts Options) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			token, ok := bearerToken(r.Header.Get("Authorization"))
 			if !ok {
-				unauthenticated(w, r, q, "missing_token")
+				unauthenticated(w, r, q, opts, "missing_token")
 				return
 			}
 			id, err := LookupByToken(r.Context(), q, token)
 			if errors.Is(err, ErrUnknownToken) {
-				unauthenticated(w, r, q, "invalid_token")
+				unauthenticated(w, r, q, opts, "invalid_token")
 				return
 			}
 			if err != nil {
@@ -33,7 +47,16 @@ func Middleware(q db.DBTX) func(http.Handler) http.Handler {
 	}
 }
 
-func unauthenticated(w http.ResponseWriter, r *http.Request, q db.DBTX, reason string) {
+func unauthenticated(w http.ResponseWriter, r *http.Request, q db.DBTX, opts Options, reason string) {
+	if ok, wait := opts.FailureLimit.Allow(httpx.ClientIP(r)); !ok {
+		if opts.OnLimited != nil {
+			opts.OnLimited(r)
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(wait)))
+		httpx.WriteError(w, r, http.StatusTooManyRequests, "RATE_LIMITED",
+			"Too many failed authentication attempts. Retry later.")
+		return
+	}
 	audit.WriteBestEffort(r.Context(), q, audit.Entry{
 		Action:    "auth.failure",
 		Outcome:   audit.Failure,

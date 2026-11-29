@@ -334,11 +334,10 @@ func TestBalanceOverflowFailsAtomically(t *testing.T) {
 	}
 }
 
-// Known limitation (rate limiting is Phase 7): every unauthenticated request
-// writes an auth.failure row to the append-only audit log. This pins the
-// cost to exactly one row per request and nothing anywhere else, so the
-// amplification is bounded and a regression (e.g. two rows, or a write to
-// another table) is caught.
+// Each unauthenticated request within the failure limit writes exactly one
+// auth.failure audit row and nothing else (this router has no limits; with
+// them, failures beyond the limit write nothing: see
+// TestAuthFailuresAreLimitedPerIPWithoutAuditing).
 func TestUnauthenticatedRequestCostIsBounded(t *testing.T) {
 	m := setupMoney(t)
 	tables := []string{"users", "accounts", "payments", "ledger_entries", "idempotency_records", "outbox_events", "notifications"}
