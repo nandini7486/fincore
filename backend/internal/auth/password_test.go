@@ -36,7 +36,9 @@ func TestHashAndVerify(t *testing.T) {
 	}
 }
 
-func TestPasswordPolicy(t *testing.T) {
+// HashPassword enforces only length and UTF-8 (the full policy is
+// CheckPasswordPolicy, see policy_test.go).
+func TestHashPasswordLimits(t *testing.T) {
 	for pw, ok := range map[string]bool{
 		strings.Repeat("a", 11):  false,
 		strings.Repeat("a", 12):  true,
@@ -45,9 +47,6 @@ func TestPasswordPolicy(t *testing.T) {
 		"bad utf-8 \xff\xfe xx":  false,
 		"pässwörd-ünïcode":       true,
 	} {
-		if err := CheckPasswordPolicy(pw); (err == nil) != ok {
-			t.Errorf("policy(%.20q) err=%v, want ok=%v", pw, err, ok)
-		}
 		if _, err := HashPassword(context.Background(), pw); (err == nil) != ok {
 			t.Errorf("HashPassword(%.20q) err=%v, want ok=%v", pw, err, ok)
 		}

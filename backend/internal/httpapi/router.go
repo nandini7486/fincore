@@ -56,7 +56,7 @@ func NewRouter(d Deps) http.Handler {
 	r.Get("/readyz", readyz(d.DB))
 
 	r.Route("/api/v1", func(r chi.Router) {
-		a := authDeps{db: d.DB, signer: d.Signer, failures: d.Limits.AuthFailures, metrics: d.Metrics}
+		a := authDeps{db: d.DB, signer: d.Signer, failures: d.Limits.AuthFailures, account: d.Limits.LoginPerAccount, metrics: d.Metrics}
 
 		// Public: obtaining and ending sessions. Failures share the per-IP
 		// failure limit with bad bearer tokens (ADR 0006, ADR 0007).
@@ -75,6 +75,7 @@ func NewRouter(d Deps) http.Handler {
 			money := limitUser(d.Limits.MoneyWrites, "money_write", d.Metrics)
 			r.Get("/me", me)
 			r.Post("/auth/logout-all", a.logoutAll)
+			r.Post("/me/password", a.changePassword)
 			r.Post("/accounts", createAccount(d.DB))
 			r.Get("/accounts/{accountID}", getAccount(d.DB))
 			r.With(auth.RequireRole(d.DB, auth.RoleAdmin), money).

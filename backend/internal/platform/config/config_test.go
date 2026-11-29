@@ -26,7 +26,7 @@ func TestRateLimitConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := RateLimitConfig{AuthFailuresPerMin: 10, AuthFailuresBurst: 20, UserPerSec: 50, UserBurst: 100, MoneyPerSec: 10, MoneyBurst: 20, MaxKeys: 100_000}
+	want := RateLimitConfig{AuthFailuresPerMin: 10, AuthFailuresBurst: 20, UserPerSec: 50, UserBurst: 100, MoneyPerSec: 10, MoneyBurst: 20, LoginPerMin: 1, LoginBurst: 10, MaxKeys: 100_000}
 	if cfg.RateLimit != want {
 		t.Fatalf("defaults = %+v, want %+v", cfg.RateLimit, want)
 	}
@@ -43,11 +43,13 @@ func TestRateLimitConfig(t *testing.T) {
 	}
 
 	for key, bad := range map[string]string{
-		"RATE_LIMIT_USER_PER_SEC":          "-1",
-		"RATE_LIMIT_MONEY_PER_SEC":         "NaN",
-		"RATE_LIMIT_AUTH_FAILURES_PER_MIN": "fast",
-		"RATE_LIMIT_USER_BURST":            "1.5",
-		"RATE_LIMIT_MAX_KEYS":              "0",
+		"RATE_LIMIT_USER_PER_SEC":              "-1",
+		"RATE_LIMIT_MONEY_PER_SEC":             "NaN",
+		"RATE_LIMIT_AUTH_FAILURES_PER_MIN":     "fast",
+		"RATE_LIMIT_USER_BURST":                "1.5",
+		"RATE_LIMIT_MAX_KEYS":                  "0",
+		"RATE_LIMIT_LOGIN_PER_ACCOUNT_PER_MIN": "-0.5",
+		"RATE_LIMIT_LOGIN_PER_ACCOUNT_BURST":   "ten",
 	} {
 		t.Run(key+"="+bad, func(t *testing.T) {
 			t.Setenv(key, bad)

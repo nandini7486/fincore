@@ -114,9 +114,10 @@ func run() error {
 // limits builds the API's rate limiters from configuration.
 func limits(c config.RateLimitConfig) httpapi.Limits {
 	return httpapi.Limits{
-		AuthFailures: ratelimit.New(c.AuthFailuresPerMin/60, c.AuthFailuresBurst, c.MaxKeys),
-		PerUser:      ratelimit.New(c.UserPerSec, c.UserBurst, c.MaxKeys),
-		MoneyWrites:  ratelimit.New(c.MoneyPerSec, c.MoneyBurst, c.MaxKeys),
+		AuthFailures:    ratelimit.New(c.AuthFailuresPerMin/60, c.AuthFailuresBurst, c.MaxKeys),
+		PerUser:         ratelimit.New(c.UserPerSec, c.UserBurst, c.MaxKeys),
+		MoneyWrites:     ratelimit.New(c.MoneyPerSec, c.MoneyBurst, c.MaxKeys),
+		LoginPerAccount: ratelimit.New(c.LoginPerMin/60, c.LoginBurst, c.MaxKeys),
 	}
 }
 

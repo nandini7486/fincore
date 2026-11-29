@@ -29,7 +29,7 @@ balance updates, and an append-only audit log — built in Go on PostgreSQL.
 | 4 | Failure injection and test hardening | ✅ Done |
 | 5 | Outbox, background worker, in-app notifications | ✅ Done |
 | 6 | Docker image, metrics, load test, V1 release | ✅ Done — **V1.0.0** |
-| 7 | Rate limiting, password login + JWT, login abuse protection | 🚧 7a rate limiting, 7b password login + JWT done; 7c next |
+| 7 | Rate limiting, password login + JWT, login abuse protection | ✅ Done (7a, 7b, 7c) |
 
 Phase 2 is delivered in four PRs:
 
@@ -140,6 +140,7 @@ See [blueprint §9](docs/FINCORE_PROJECT_BLUEPRINT.md#9-ai-intelligence-service-
 | `POST` | `/api/v1/auth/refresh` | — (refresh token) | Rotates: new access + refresh token; the old one is spent |
 | `POST` | `/api/v1/auth/logout` | — (refresh token) | Ends that session (always `204`) |
 | `POST` | `/api/v1/auth/logout-all` | Bearer token | Ends every session; outstanding access tokens stop at once |
+| `POST` | `/api/v1/me/password` | Bearer token | Change your password; ends other sessions, returns a fresh one |
 | `GET` | `/api/v1/me` | Bearer token | Returns the authenticated user and `auth_method` |
 | `POST` | `/api/v1/accounts` | Bearer token | Open an INR account (balance `0.00`, `ACTIVE`) |
 | `GET` | `/api/v1/accounts/{account_id}` | Bearer token, owner only | Account details and balance |
@@ -213,6 +214,13 @@ See [blueprint §9](docs/FINCORE_PROJECT_BLUEPRINT.md#9-ai-intelligence-service-
   copied: **every session of the user ends**, including issued access tokens.
 - `logout-all` and password changes revoke access tokens **immediately**
   (`users.auth_version`), not when they expire. Roles are read live.
+- **Login abuse** ([ADR 0008](docs/decisions/0008-login-abuse-protection.md)):
+  at most 10 password attempts per account, then 1/min, **from any IP**
+  (stops password spraying). While throttled even the right password gets
+  `429`; unknown emails are throttled identically. `POST /api/v1/me/password`
+  changes your password (wrong current passwords count too).
+- Policy (NIST 800-63B): Unicode NFKC-normalized, 12–256 bytes, not common,
+  not a repeated pattern or sequence, not containing your email or name.
 - Needs `JWT_SIGNING_KEY` (`fincorectl jwt-key generate`); without it, login
   returns `503 LOGIN_NOT_CONFIGURED` and API tokens still work.
 
@@ -337,6 +345,7 @@ PowerShell: use `$env:DATABASE_URL = "postgres://..."` instead of `export`.
 | `RATE_LIMIT_AUTH_FAILURES_PER_MIN` / `_BURST` | `10` / `20` | Failed authentications per client IP |
 | `RATE_LIMIT_USER_PER_SEC` / `_BURST` | `50` / `100` | Authenticated requests per user |
 | `RATE_LIMIT_MONEY_PER_SEC` / `_BURST` | `10` / `20` | Payments + top-ups per user |
+| `RATE_LIMIT_LOGIN_PER_ACCOUNT_PER_MIN` / `_BURST` | `1` / `10` | Password attempts per account, from any IP |
 | `RATE_LIMIT_MAX_KEYS` | `100000` | Buckets kept per limiter (memory bound); `0` rate or burst disables a limit |
 | `DB_MAX_CONNS` | `10` | Connection pool size |
 | `WORKER_POLL_INTERVAL` | `1s` | Worker: how often to look for outbox events |
@@ -452,6 +461,15 @@ docs/
 ```
 
 ## Changelog
+
+- **Phase 7c — login abuse protection:** per-account throttling (reserve and
+  refund, exact under concurrency, no success signal while throttled, no
+  existence oracle); `POST /api/v1/me/password` with a concurrent-change
+  guard; NIST-style policy with NFKC normalization, blocklist, patterns and
+  user context. Fixed: NUL in the login email returned `500`, and **NUL in a
+  request let it escape the audit log** (since Phase 2). Smoke 56 checks,
+  compose-check 50 ([ADR 0008](docs/decisions/0008-login-abuse-protection.md)).
+  Phase 7 complete.
 
 - **Phase 7b — password login + JWT:** migration 11 (`password_hash`,
   `auth_version`, `refresh_tokens`); argon2id with bounded concurrency and

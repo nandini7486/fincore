@@ -104,7 +104,7 @@ or `405`).
 devops/scripts/compose-check.sh
 ```
 
-Builds the image, starts its own Compose project on separate ports, runs 48
+Builds the image, starts its own Compose project on separate ports, runs 50
 checks (containers, privileges, API, metrics, rate limiting, reconcile,
 graceful stop and restart, and stopping PostgreSQL under the running stack)
 and deletes everything on exit. CI runs it on every push.

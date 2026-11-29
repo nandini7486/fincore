@@ -207,13 +207,22 @@ req GET /api/v1/me "$ALICE"; expect "alice's API token is unaffected" 200 .auth_
 req POST /api/v1/auth/login "" "$(login alice@smoke.test "$ALICE_PW")"; ACCESS3=$(jq -r .access_token <<<"$BODY")
 req POST /api/v1/auth/logout-all "$ACCESS3"; expect "logout everywhere" 204
 req GET /api/v1/me "$ACCESS3"; expect "access token dies immediately after logout-all" 401
+NEW_PW="smoke changed password $RANDOM$RANDOM"
+chg() { printf '{"current_password":"%s","new_password":"%s"}' "$1" "$2"; }
+req POST /api/v1/me/password "$ALICE" "$(chg "$ALICE_PW" "Password12345")"; expect "common new password refused" 400 .error.code WEAK_PASSWORD
+req POST /api/v1/me/password "$ALICE" "$(chg "not the current one" "$NEW_PW")"; expect "wrong current password refused" 403 .error.code INVALID_CURRENT_PASSWORD
+req POST /api/v1/me/password "$ALICE" "$(chg "$ALICE_PW" "$NEW_PW")"; expect "password change returns a fresh session" 200 .token_type Bearer
+ACCESS4=$(jq -r .access_token <<<"$BODY")
+req GET /api/v1/me "$ACCESS4"; expect "fresh session works" 200 .auth_method access_token
+req POST /api/v1/auth/login "" "$(login alice@smoke.test "$ALICE_PW")"; expect "old password no longer works" 401
+req POST /api/v1/auth/login "" "$(login alice@smoke.test "$NEW_PW")"; expect "new password works" 200 .token_type Bearer
 
 echo "== reconciliation"
 if "$WORK/fincorectl" reconcile >"$WORK/reconcile.txt"; then pass "fincorectl reconcile: books balance"; else fail "fincorectl reconcile: $(cat "$WORK/reconcile.txt")"; fi
 
 echo "== hygiene"
 if grep -q 'fct_' "$WORK/api.log" "$WORK/worker.log"; then fail "a token appeared in a server log"; else pass "no tokens in server or worker logs"; fi
-if grep -qE 'fcr_|eyJ|'"$ALICE_PW" "$WORK/api.log" "$WORK/worker.log"; then fail "a refresh token, access token or password appeared in a server log"; else pass "no refresh tokens, access tokens or passwords in logs"; fi
+if grep -qE 'fcr_|eyJ|'"$ALICE_PW|$NEW_PW" "$WORK/api.log" "$WORK/worker.log"; then fail "a refresh token, access token or password appeared in a server log"; else pass "no refresh tokens, access tokens or passwords in logs"; fi
 
 echo
 echo "smoke: $PASS passed, $FAIL failed"

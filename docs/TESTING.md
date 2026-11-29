@@ -55,6 +55,7 @@ CI runs 1-5 on every push and pull request.
 | Load | `devops/scripts/loadtest.sh` | Correctness under load (0 unexpected responses, clean reconcile) and the steady p99 guard; see [performance](performance/README.md) |
 | Adversarial | `httpapi/adversarial_test.go`, `httpapi/outage_test.go`, `migrations/concurrent_test.go`, `platform/httpx` | Hostile inputs never reach money code and never write: JSON smuggling, malformed bodies, 30 hostile amounts, hostile path IDs, keys, credentials, pagination; treasury unreachable; overflow fails atomically; database unreachable → fast 503; concurrent migrations; bounded cost of unauthenticated requests |
 | Authentication | `internal/auth` (password, JWT), `httpapi/session_test.go`, `migrations`, `smoke.sh`, `compose-check.sh` | argon2id policy, bounded and tamper-proof; 22 hostile JWTs refused; rotation, reuse ends every session, concurrent refresh gives exactly one success, immediate revocation, live roles, indistinguishable and equal-time login failures, no secrets in logs |
+| Login abuse | `httpapi/abuse_test.go`, `auth/policy_test.go`, `audit`, `smoke.sh`, `compose-check.sh` | Per-account throttling across IPs, exact under concurrency, no oracle; password change incl. concurrent changes; NFKC policy; hostile auth inputs; NUL cannot evade the audit log |
 | Rate limiting | `internal/ratelimit`, `httpapi/ratelimit_test.go`, `compose-check.sh` | Exact burst/refill on a fake clock, memory bound, LRU never resets a busy key, concurrency-exact; unaudited refusals; valid tokens never blocked by IP; refused payments keep their key; no auth bypass |
 | Deployment | `devops/scripts/compose-check.sh` | The image and Compose stack work; the app login cannot modify ledger/audit rows (checks confirmed to fail when run as the owner) |
 
@@ -69,6 +70,8 @@ Tests written to break the system, run before any fix. What they found:
 | Database unreachable: every route answered `500 INTERNAL` | Medium (clients could not tell a safe retry from a bug) | `503 DATABASE_UNAVAILABLE` + `Retry-After` for connection failures, centrally | Unit test with a real `ConnectError`, router test, compose outage test |
 | `?limit=5&limit=500` used the first value silently | Low (parameter pollution) | Repeated `limit`/`cursor` → `400` | Mutation caught (with two *valid* cursors) |
 | Each unauthenticated request writes one row to the append-only audit log | Known limitation in V1 | **Fixed in 7a:** failures beyond 20 per IP are refused unaudited ([ADR 0006](decisions/0006-rate-limiting.md)) | 53 bad tokens → 3 audit rows (unit); 40 → 20 in the deployed stack |
+| NUL byte anywhere in a request made the audit insert fail (`jsonb` rejects it): the request left **no audit row** | **High** (audit evasion; since Phase 2, found in 7c) | `audit.Write` sanitizes every string (NUL/invalid UTF-8 → U+FFFD) | 3 NUL requests wrote 0 rows before, 3 after; mutation caught |
+| NUL in the login email → `500` | Low | Treated as invalid credentials, same cost | Hostile auth input test |
 
 Checked and found safe: Unicode digits, NUL bytes, exponents and other
 hostile amounts (ASCII-only parser); SQL-shaped and malformed path IDs
