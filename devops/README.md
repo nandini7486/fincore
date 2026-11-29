@@ -10,6 +10,8 @@ Everything needed to run and operate FinCore locally.
 | `docker/postgres-init/` | First-boot script: the least-privilege database login | Phase 6 |
 | `scripts/smoke.sh` | End-to-end gate: real binaries over HTTP | Phase 2 |
 | `scripts/compose-check.sh` | Deployment gate: the Compose stack checked as an operator would | Phase 6 |
+| `scripts/gate.sh` | The phase gate: static checks, tests, migrations, smoke, compose check | Phase 6 |
+| `scripts/loadtest.sh`, `loadtest.js`, `loadtest_report.py` | k6 load test and its report ([results](../docs/performance/README.md)) | Phase 6 |
 | `monitoring/` | Prometheus and Grafana configuration | V2 |
 
 CI lives in [`/.github/workflows`](../.github/workflows) at the repository root,
@@ -63,7 +65,7 @@ Because there is no `curl`, the container healthcheck is the binary itself:
 (used for the worker's metrics port).
 
 ```sh
-docker build -f devops/docker/Dockerfile --build-arg VERSION=v1.0.0 -t fincore:v1.0.0 backend
+docker build -f devops/docker/Dockerfile --build-arg VERSION=v1.0.0 -t fincore:v1.0.0 .
 ```
 
 ## Least-privilege database login

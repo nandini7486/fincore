@@ -1,9 +1,10 @@
 # syntax=docker/dockerfile:1
 #
 # One image, four binaries (api, worker, migrate, fincorectl). Compose picks
-# which one runs. Build from the repository root:
+# which one runs. The build context is the repository root (so this file is
+# inside it); Dockerfile.dockerignore sends only backend/ to the builder.
 #
-#   docker build -f devops/docker/Dockerfile -t fincore:dev backend
+#   docker build -f devops/docker/Dockerfile -t fincore:dev .
 #
 # Stage 1 compiles static binaries; stage 2 is distroless: no shell, no
 # package manager, runs as a non-root user (uid 65532).
@@ -13,9 +14,9 @@ ARG GO_VERSION=1.26
 FROM golang:${GO_VERSION}-alpine AS build
 WORKDIR /src
 # Dependencies first, so code changes reuse the module cache layer.
-COPY go.mod go.sum ./
+COPY backend/go.mod backend/go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
-COPY . .
+COPY backend/ .
 ARG VERSION=dev
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=linux go build -trimpath \

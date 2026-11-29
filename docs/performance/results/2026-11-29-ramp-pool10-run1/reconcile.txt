@@ -1,0 +1,14 @@
+ Container fincore-load-postgres-1 Running 
+ Container fincore-load-postgres-1 Waiting 
+ Container fincore-load-postgres-1 Healthy 
+ Container fincore-load-migrate-1 Starting 
+ Container fincore-load-migrate-1 Started 
+ Container fincore-load-migrate-1 Waiting 
+ Container fincore-load-migrate-1 Exited 
+ Container fincore-load-fincorectl-run-638a33bc8ac4 Creating 
+ Container fincore-load-fincorectl-run-638a33bc8ac4 Created 
+Checked 51 accounts, 92340 payments, 184680 ledger entries.
+Ledger sum: 0 (must be 0)
+Accounts whose balance disagrees with the ledger: 0
+Payments with wrong ledger entries: 0
+OK: the books balance.

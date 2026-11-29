@@ -28,7 +28,7 @@ balance updates, and an append-only audit log — built in Go on PostgreSQL.
 | 3 | Idempotency and concurrency | ✅ Done |
 | 4 | Failure injection and test hardening | ✅ Done |
 | 5 | Outbox, background worker, in-app notifications | ✅ Done |
-| 6 | Docker image, metrics, load test, V1 release | 🚧 6a done (image, Compose stack, metrics); 6b next (load test, V1 release) |
+| 6 | Docker image, metrics, load test, V1 release | ✅ Done — **V1.0.0** |
 
 Phase 2 is delivered in four PRs:
 
@@ -41,6 +41,18 @@ Phase 2 is delivered in four PRs:
 
 V2 (Phases 7–12): hardened auth, dashboards, Python AI service, React UI with
 live notifications (SSE), webhooks. See the blueprint §12.
+
+## Performance (measured)
+
+On one laptop running the load generator, API, worker and PostgreSQL together
+(i7-1185G7, default PostgreSQL config, 10 connections):
+
+- **p99 2.7–3.5 ms** for a mixed workload at 50–440 req/s; healthy (p99 < 20 ms) up to ≈ 1,300 req/s; saturates at ≈ 1,900 req/s.
+- Worst-case contention (every transfer on one of 2 accounts): ≈ 410 transfers/s per account, **no deadlocks or errors**.
+- **0 unexpected responses in 739,578 requests**; duplicates charged once; books reconcile after every run.
+
+Method, limits found (CPU, then pool size, then row locks), one unexplained
+stall and how to reproduce: [docs/performance](docs/performance/README.md).
 
 ## Problems this project tackles
 
@@ -334,6 +346,18 @@ release-step migrations, least-privilege login, metrics, graceful stop):
 devops/scripts/compose-check.sh
 ```
 
+Everything above in one command, the gate before every phase:
+
+```sh
+FINCORE_TEST_DATABASE_URL=... devops/scripts/gate.sh
+```
+
+Load test (k6 against the Compose stack; see [docs/performance](docs/performance/README.md)):
+
+```sh
+devops/scripts/loadtest.sh steady    # or: ramp, hot
+```
+
 CI runs everything, including the database tests, a migrate CLI round trip,
 `fincorectl reconcile`, the smoke test and the Compose check, on every push
 and pull request.
@@ -379,14 +403,24 @@ devops/
   docker-compose.yml    Full stack: postgres, migrate, api, worker, fincorectl
   .env.example          Template for devops/.env (git-ignored)
   docker/               Dockerfile (distroless, non-root), postgres first-boot script
-  scripts/              smoke.sh (end-to-end gate), compose-check.sh (deployment gate)
+  scripts/              gate.sh, smoke.sh, compose-check.sh, loadtest.{sh,js} + report
 docs/
   database/             Schema design
+  performance/          V1 baseline report and raw results
   decisions/            Architecture decision records (ADRs)
 .github/workflows/      CI
 ```
 
 ## Changelog
+
+- **V1.0.0 / Phase 6b — load test and release:** k6 load test
+  (`devops/scripts/loadtest.{sh,js}`: steady, ramp, hot-account profiles)
+  against the Compose stack, sampling pool, lock, wait-event and outbox
+  metrics; the [performance baseline](docs/performance/README.md) with raw
+  results; a p99 regression guard derived from it; `devops/scripts/gate.sh`
+  (the phase gate, now in the repo). Fixed: the Docker build failed when
+  Compose was run from `backend/` (Dockerfile outside the build context); the
+  context is now the repo root. **V1 complete.**
 
 - **Phase 6a — Docker image and metrics:** multi-stage Dockerfile (one
   distroless, non-root image with all four binaries; about 70 MB); full Compose
