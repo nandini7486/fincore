@@ -38,6 +38,8 @@ type RateLimitConfig struct {
 	UserBurst          int
 	MoneyPerSec        float64 // payments + top-ups per user per second
 	MoneyBurst         int
+	LoginPerMin        float64 // password attempts per account per minute (any IP)
+	LoginBurst         int
 	MaxKeys            int // buckets kept per limiter (memory bound)
 }
 
@@ -58,6 +60,7 @@ func Load() (Config, error) {
 			AuthFailuresPerMin: 10, AuthFailuresBurst: 20,
 			UserPerSec: 50, UserBurst: 100,
 			MoneyPerSec: 10, MoneyBurst: 20,
+			LoginPerMin: 1, LoginBurst: 10,
 			MaxKeys: 100_000,
 		},
 	}
@@ -93,6 +96,7 @@ func Load() (Config, error) {
 		{"RATE_LIMIT_AUTH_FAILURES_PER_MIN", &cfg.RateLimit.AuthFailuresPerMin},
 		{"RATE_LIMIT_USER_PER_SEC", &cfg.RateLimit.UserPerSec},
 		{"RATE_LIMIT_MONEY_PER_SEC", &cfg.RateLimit.MoneyPerSec},
+		{"RATE_LIMIT_LOGIN_PER_ACCOUNT_PER_MIN", &cfg.RateLimit.LoginPerMin},
 	} {
 		if v := os.Getenv(f.key); v != "" {
 			x, err := strconv.ParseFloat(v, 64)
@@ -110,6 +114,7 @@ func Load() (Config, error) {
 		{"RATE_LIMIT_AUTH_FAILURES_BURST", &cfg.RateLimit.AuthFailuresBurst, 0},
 		{"RATE_LIMIT_USER_BURST", &cfg.RateLimit.UserBurst, 0},
 		{"RATE_LIMIT_MONEY_BURST", &cfg.RateLimit.MoneyBurst, 0},
+		{"RATE_LIMIT_LOGIN_PER_ACCOUNT_BURST", &cfg.RateLimit.LoginBurst, 0},
 		{"RATE_LIMIT_MAX_KEYS", &cfg.RateLimit.MaxKeys, 1},
 	} {
 		if v := os.Getenv(f.key); v != "" {

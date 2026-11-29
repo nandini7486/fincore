@@ -19,6 +19,10 @@ type Limits struct {
 	PerUser *ratelimit.Limiter
 	// MoneyWrites: payments and top-ups per user (tighter).
 	MoneyWrites *ratelimit.Limiter
+	// LoginPerAccount: password attempts per account (normalized email),
+	// from any IP: stops password spraying across many addresses. A correct
+	// password refunds its attempt (ADR 0008).
+	LoginPerAccount *ratelimit.Limiter
 }
 
 // limitUser refuses an authenticated user's request once their bucket is

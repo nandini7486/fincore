@@ -134,9 +134,8 @@ func userSetPassword(args []string, in io.Reader) error {
 		return fmt.Errorf("read password from stdin: %w", err)
 	}
 	password := strings.TrimRight(line, "\r\n")
-	if err := auth.CheckPasswordPolicy(password); err != nil {
-		return err
-	}
+	// The full policy, including the user's email and name, is checked by
+	// auth.SetPassword below.
 
 	ctx := context.Background()
 	pool, err := openPool(ctx)

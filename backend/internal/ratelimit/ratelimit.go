@@ -76,6 +76,20 @@ func (l *Limiter) Allow(key string) (bool, time.Duration) {
 	return false, wait
 }
 
+// Refund returns one token to key's bucket (never above the burst). It
+// lets a caller reserve a token before an expensive check and give it back
+// if the check succeeds, which keeps the count exact under concurrency:
+// parallel attempts each hold a token while they run.
+func (l *Limiter) Refund(key string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b := l.get(key)
+	b.tokens = math.Min(l.burst, b.tokens+1)
+}
+
 // get returns key's bucket, refilled to now, creating it (and evicting the
 // least recently used bucket if full) as needed. Caller holds l.mu.
 func (l *Limiter) get(key string) *bucket {

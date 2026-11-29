@@ -30,10 +30,6 @@ const (
 	MaxPasswordBytes = 256
 )
 
-// ErrWeakPassword is returned for a password outside the length policy or
-// not valid UTF-8.
-var ErrWeakPassword = fmt.Errorf("password must be %d to %d bytes of valid UTF-8", MinPasswordBytes, MaxPasswordBytes)
-
 // hashSlots bounds concurrent argon2 computations: each uses 19 MiB, so a
 // burst of logins cannot exhaust memory. Waiters respect their context.
 var hashSlots = make(chan struct{}, 4)
@@ -49,18 +45,17 @@ func acquire(ctx context.Context) error {
 
 func release() { <-hashSlots }
 
-// CheckPasswordPolicy reports whether pw may be set as a password.
-func CheckPasswordPolicy(pw string) error {
-	if len(pw) < MinPasswordBytes || len(pw) > MaxPasswordBytes || !utf8.ValidString(pw) {
-		return ErrWeakPassword
-	}
-	return nil
-}
-
-// HashPassword returns an argon2id PHC string for pw.
+// HashPassword returns an argon2id PHC string for pw, after NFKC
+// normalization. It enforces only the length and UTF-8 rules; callers
+// setting a user's password use CheckPasswordPolicy with the user's
+// context first (SetPassword does).
 func HashPassword(ctx context.Context, pw string) (string, error) {
-	if err := CheckPasswordPolicy(pw); err != nil {
-		return "", err
+	if !utf8.ValidString(pw) {
+		return "", weak("password must be valid UTF-8")
+	}
+	pw = NormalizePassword(pw)
+	if len(pw) < MinPasswordBytes || len(pw) > MaxPasswordBytes {
+		return "", weak("password must be %d to %d bytes long", MinPasswordBytes, MaxPasswordBytes)
 	}
 	salt := make([]byte, argonSaltLen)
 	if _, err := rand.Read(salt); err != nil {
@@ -121,8 +116,12 @@ func VerifyPassword(ctx context.Context, pw, hash string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if len(pw) > 4*MaxPasswordBytes {
+		return false, nil // never normalize or hash attacker-sized input
+	}
+	pw = NormalizePassword(pw)
 	if len(pw) > MaxPasswordBytes {
-		return false, nil // never hash attacker-sized input
+		return false, nil
 	}
 	if err := acquire(ctx); err != nil {
 		return false, err

@@ -122,6 +122,11 @@ ACCESS=$(jq -r .access_token <<<"$BODY")
 req GET /api/v1/me "$ACCESS"; check "access token authenticates" '[ "$CODE" = 200 ] && [ "$(jq -r .auth_method <<<"$BODY")" = access_token ]'
 req POST /api/v1/auth/logout-all "$ACCESS"; req GET /api/v1/me "$ACCESS"
 check "logout-all revokes the access token at once" '[ "$CODE" = 401 ]'
+codes=""
+for i in $(seq 1 11); do req POST /api/v1/auth/login "" "{\"email\":\"alice@compose.test\",\"password\":\"wrong guess number $i\"}"; codes="$codes $CODE"; done
+check "per-account throttle: 10 wrong passwords, then 429 (codes:$codes)" '[ "$(tr " " "\n" <<<"$codes" | grep -c 401)" = 10 ] && [ "${codes##* }" = 429 ]'
+req POST /api/v1/auth/login "" '{"email":"alice@compose.test","password":"compose check password 123"}'
+check "while throttled even the right password gets 429" '[ "$CODE" = 429 ]'
 
 echo "== rate limiting in the deployed stack"
 AUDIT0=$(dc exec -T postgres psql -U fincore -d fincore -tAc "SELECT count(*) FROM audit_log WHERE action = 'auth.failure'")

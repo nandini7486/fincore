@@ -19,7 +19,7 @@ import (
 	"github.com/nandini7486/fincore/backend/internal/ratelimit"
 )
 
-const alicePassword = "correct horse battery staple"
+const alicePassword = "plum river quiet orbit"
 
 type tokens struct {
 	AccessToken      string `json:"access_token"`

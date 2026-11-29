@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -51,6 +52,12 @@ type Pool interface {
 // token family). Every failure is ErrInvalidCredentials and costs one
 // argon2id verification, whether or not the email exists.
 func Login(ctx context.Context, p Pool, s *Signer, email, password string) (Tokens, error) {
+	// An email PostgreSQL cannot even store (NUL, invalid UTF-8) or longer
+	// than any stored one cannot match a user: same answer, same cost.
+	if strings.ContainsRune(email, 0) || !utf8.ValidString(email) || len(email) > 320 {
+		burnDummyHash(ctx, password)
+		return Tokens{}, ErrInvalidCredentials
+	}
 	var userID, hash string
 	var hashNull *string
 	var ver int
@@ -102,6 +109,17 @@ func issue(ctx context.Context, tx pgx.Tx, s *Signer, userID string, ver int, fa
 	}
 	t.AccessToken, t.AccessExpiresAt, err = s.Issue(userID, ver)
 	return t, err
+}
+
+// StartSession issues a new session (refresh token family + access token)
+// for userID inside tx, using the user's current auth_version. Used after a
+// password change, which ends every other session.
+func StartSession(ctx context.Context, tx pgx.Tx, s *Signer, userID string) (Tokens, error) {
+	var ver int
+	if err := tx.QueryRow(ctx, `SELECT auth_version FROM users WHERE id = $1`, userID).Scan(&ver); err != nil {
+		return Tokens{}, fmt.Errorf("load user: %w", err)
+	}
+	return issue(ctx, tx, s, userID, ver, "")
 }
 
 // Refresh exchanges a refresh token for a new access token and a new
@@ -201,8 +219,21 @@ func RevokeAll(ctx context.Context, tx pgx.Tx, userID string) error {
 	return nil
 }
 
-// SetPassword stores a new password hash and ends every existing session.
+// SetPassword checks the password policy (including the user's own email
+// and name), stores the new hash and ends every existing session.
 func SetPassword(ctx context.Context, tx pgx.Tx, userID, password string) error {
+	var email, name string
+	err := tx.QueryRow(ctx, `SELECT email, name FROM users WHERE id = $1`, userID).Scan(&email, &name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("set password: user %s not found", userID)
+	}
+	if err != nil {
+		return fmt.Errorf("set password: %w", err)
+	}
+	local, _, _ := strings.Cut(email, "@")
+	if err := CheckPasswordPolicy(password, email, local, name); err != nil {
+		return err
+	}
 	hash, err := HashPassword(ctx, password)
 	if err != nil {
 		return err

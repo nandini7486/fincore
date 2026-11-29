@@ -133,3 +133,32 @@ func TestRetryAfterSeconds(t *testing.T) {
 		}
 	}
 }
+
+func TestRefund(t *testing.T) {
+	l := ratelimit.New(0.000001, 2, 10).WithClock(newClock().now)
+	l.Allow("k")
+	l.Allow("k")
+	if ok, _ := l.Allow("k"); ok {
+		t.Fatal("allowed past the burst")
+	}
+	l.Refund("k")
+	if ok, _ := l.Allow("k"); !ok {
+		t.Fatal("refunded token not usable")
+	}
+	// Refunds never raise a bucket above its burst.
+	for i := 0; i < 10; i++ {
+		l.Refund("other")
+	}
+	n := 0
+	for {
+		if ok, _ := l.Allow("other"); !ok {
+			break
+		}
+		n++
+	}
+	if n != 2 {
+		t.Fatalf("after 10 refunds allowed %d, want the burst of 2", n)
+	}
+	var nilLimiter *ratelimit.Limiter
+	nilLimiter.Refund("k") // must not panic
+}
