@@ -1,0 +1,6 @@
+monitoring:       MONITORING=1 (Prometheus scraped the run)
+  requests:       API counted 49585, k6 sent 49585 (exact match)
+  p99:            server-side (histogram) 2.48918208414308 ms, client-side (k6) 2.674229919999997 ms
+  alerts fired:   0 during the run
+  SLO budget:     availability 1, latency 1 (1 = untouched)
+  verdict:        yes

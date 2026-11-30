@@ -66,9 +66,12 @@ echo "== least-privilege database login"
 DB_LOGIN=fincore_api
 psql_app() { dc exec -T postgres psql -U "$DB_LOGIN" -d fincore -tAc "$1" 2>&1 || true; }
 check "app login is not the table owner" '[ "$(psql_app "SELECT tableowner = current_user FROM pg_tables WHERE tablename = '"'"'payments'"'"'")" = f ]'
-check "app login cannot DELETE ledger entries" 'psql_app "DELETE FROM ledger_entries" | grep -q "permission denied"'
-check "app login cannot UPDATE audit log" 'psql_app "UPDATE audit_log SET action = action" | grep -q "permission denied"'
-check "app login cannot DROP tables" 'psql_app "DROP TABLE payments" | grep -q "must be owner"'
+# Checks grep captured output, never "producer | grep -q": under pipefail an
+# early-exiting grep makes the producer fail with SIGPIPE, which can flip the
+# result (a "! ... | grep -q" check passed even on a match).
+check "app login cannot DELETE ledger entries" 'grep -q "permission denied" <<<"$(psql_app "DELETE FROM ledger_entries")"'
+check "app login cannot UPDATE audit log" 'grep -q "permission denied" <<<"$(psql_app "UPDATE audit_log SET action = action")"'
+check "app login cannot DROP tables" 'grep -q "must be owner" <<<"$(psql_app "DROP TABLE payments")"'
 
 echo "== API through the published port"
 req GET /healthz ""; check "healthz 200" '[ "$CODE" = 200 ]'
@@ -166,7 +169,7 @@ done
 check "worker recovered and delivered the new notification" '[ "$(jq ".notifications | length" <<<"$BODY")" = 2 ]'
 check "books still balance after the outage" 'dc run --rm -T fincorectl reconcile >/dev/null 2>&1'
 
-check "no bearer token in api or worker logs" '! dc logs --no-color api worker 2>&1 | grep -q "fct_"'
+check "no bearer token in api or worker logs" '! grep -q "fct_" <<<"$(dc logs --no-color api worker 2>&1)"'
 
 echo
 echo "compose-check: $PASS passed, $FAIL failed"

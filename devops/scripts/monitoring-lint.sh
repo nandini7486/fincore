@@ -18,9 +18,11 @@ mark() { [ "$1" = 0 ] && echo "   ok" || { echo "   FAILED"; fail=1; }; }
 step "generated files are current"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 cp -r "$M" "$T/m"
-if ( python3 "$T/m/prometheus/tests/generate.py" && python3 "$T/m/grafana/generate.py" ) >/dev/null \
+# Order matters: SLO rules first (the rule tests read them).
+if ( python3 "$T/m/prometheus/slo/generate.py" && python3 "$T/m/prometheus/tests/generate.py" && python3 "$T/m/grafana/generate.py" ) >/dev/null \
+  && diff -q "$T/m/prometheus/rules/slo.yml" "$M/prometheus/rules/slo.yml" \
   && diff -q "$T/m/prometheus/tests/fincore_test.yml" "$M/prometheus/tests/fincore_test.yml" \
-  && diff -q "$T/m/grafana/dashboards/fincore-overview.json" "$M/grafana/dashboards/fincore-overview.json"; then
+  && diff -rq "$T/m/grafana/dashboards" "$M/grafana/dashboards"; then
   mark 0
 else
   echo "   stale or failing: run the generators in devops/monitoring and commit the result"
@@ -29,7 +31,7 @@ fi
 
 step "promtool check config + rules"
 { docker run --rm -v "$M/prometheus:/p:ro" --entrypoint promtool $PROM_IMAGE check config /p/prometheus.yml >/dev/null \
-  && docker run --rm -v "$M/prometheus:/p:ro" --entrypoint promtool $PROM_IMAGE check rules /p/rules/fincore.yml | grep -v '^\s*$' | tail -1; } && mark 0 || mark 1
+  && docker run --rm -v "$M/prometheus:/p:ro" --entrypoint promtool $PROM_IMAGE check rules /p/rules/fincore.yml /p/rules/slo.yml | grep -v '^\s*$' | tail -1; } && mark 0 || mark 1
 
 step "promtool test rules"
 docker run --rm -v "$M/prometheus:/p:ro" -w /p/tests --entrypoint promtool $PROM_IMAGE test rules fincore_test.yml | grep -v '^\s*$' | tail -1 && mark 0 || mark 1

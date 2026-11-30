@@ -132,3 +132,45 @@ per account. The limits are holding (ADR 0006, 0008); this alert is for visibili
 - Refusals beyond the limit are not audited by design; the metric counts them.
 - A targeted account's *password* login stays throttled while the attack
   continues (ADR 0008, trade-off). Its API tokens and sessions keep working.
+
+---
+
+# SLO alerts (ADR 0010)
+
+Two SLOs, judged over 30 days on API traffic (`/api/v1/*`; health checks do
+not count):
+
+| SLO | Objective | Error budget (30 days) |
+|---|---|---|
+| Availability | 99.9% of requests do not fail with 5xx | 0.1%, about 43 minutes of total outage |
+| Latency | 99% of requests are answered within 100 ms | 1% of requests |
+
+Grafana → **FinCore SLOs** shows the budget left and how fast it is burning.
+A *fast* burn pages (the budget would be gone within days); a *slow* burn
+is a ticket (it would be gone before the month ends). A fast burn suppresses
+its slow alert.
+
+## FinCoreAvailabilityBudgetBurnFast
+**Critical.** API requests are failing with 5xx at 14× the sustainable rate
+or more (or 6× for 6 hours). The cause is almost always one of the
+availability alerts: FinCoreDatabaseUnavailable, FinCoreHigh5xxRate, or a
+deploy. Start with **Responses by status** in Grafana and the API logs.
+When it resolves, check **Budget left**: a large spend may be worth a short
+post-mortem.
+
+## FinCoreAvailabilityBudgetBurnSlow
+**Warning.** A small but steady error rate (for example 0.3–1%) will use up
+the month's budget. That is not an outage, but something is consistently failing: one
+route, one client, a retry loop that always gets 503. Use **p99 by route**
+and **Responses by status**, and the 500/503 logs for that route.
+
+## FinCoreLatencyBudgetBurnFast
+**Critical.** At least 14% of requests take longer than 100 ms (normal p99 is about 3 ms).
+Check FinCoreDBPoolSaturated, lock contention (a hot account), and CPU. The
+load-test report (`docs/performance`) describes the known limits and what moves them.
+
+## FinCoreLatencyBudgetBurnSlow
+**Warning.** Slightly too many slow requests over days. This is often growth
+approaching the knee (~1,300 req/s on the reference laptop) or one slow
+route. Compare traffic against `docs/performance`, and plan capacity
+(`DB_MAX_CONNS`, CPU, more replicas) before it becomes a fast burn.

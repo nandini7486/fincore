@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates dashboards/fincore-overview.json (Grafana, provisioned).
+"""Generates the provisioned Grafana dashboards: FinCore overview and FinCore SLOs.
 
 Dashboards are code: edit this file, run it, commit both. Every query here
 is checked against a live Prometheus by devops/scripts/monitoring-check.sh.
@@ -104,13 +104,42 @@ ts("Memory (resident)", [("process_resident_memory_bytes{job=~\"fincore-.*\"}", 
 ts("Goroutines", [("go_goroutines{job=~\"fincore-.*\"}", "{{job}}")], w=12, x=12)
 y += 8
 
-dash = {
-    "uid": "fincore-overview", "title": "FinCore overview", "tags": ["fincore"],
-    "schemaVersion": 39, "version": 1, "editable": False, "graphTooltip": 1,
-    "time": {"from": "now-30m", "to": "now"}, "refresh": "10s", "timezone": "browser",
-    "panels": panels,
-}
-out = pathlib.Path(__file__).parent / "dashboards" / "fincore-overview.json"
-out.write_text(json.dumps(dash, indent=2) + "\n")
-print(f"wrote {out.name}: {sum(1 for p in panels if p['type'] != 'row')} panels, "
-      f"{sum(len(p.get('targets', [])) for p in panels)} queries")
+def write(uid, title, filename):
+    global panels, y
+    dash = {
+        "uid": uid, "title": title, "tags": ["fincore"],
+        "schemaVersion": 39, "version": 1, "editable": False, "graphTooltip": 1,
+        "time": {"from": "now-30m", "to": "now"}, "refresh": "10s", "timezone": "browser",
+        "panels": panels,
+    }
+    out = pathlib.Path(__file__).parent / "dashboards" / filename
+    out.write_text(json.dumps(dash, indent=2) + "\n")
+    print(f"wrote {out.name}: {sum(1 for p in panels if p['type'] != 'row')} panels, "
+          f"{sum(len(p.get('targets', [])) for p in panels)} queries")
+    panels, y = [], 0
+
+
+write("fincore-overview", "FinCore overview", "fincore-overview.json")
+
+# --- SLO dashboard (ADR 0010) ------------------------------------------------
+budget_steps = [{"color": "red", "value": None}, {"color": "orange", "value": 0.25}, {"color": "green", "value": 0.5}]
+for i, (slo, title, target) in enumerate([("availability", "Availability", "99.9% of API requests not 5xx"),
+                                          ("latency", "Latency", "99% of API requests within 100 ms")]):
+    row(f"{title} SLO: {target}")
+    stat(f"{title}: budget left (30 days)", f'slo:error_budget_remaining:ratio{{slo="{slo}"}}', 0, w=6, unit="percentunit",
+         thresholds=budget_steps, desc="1 = untouched, 0 = spent, negative = SLO missed for the window.")
+    stat(f"{title}: SLI (30 days)", f'1 - slo:sli_error:ratio_rate30d{{slo="{slo}"}}', 6, w=6, unit="percentunit",
+         desc="Share of good requests over the last 30 days (as much data as Prometheus holds).")
+    stat(f"{title}: burn rate (1h)", f'slo:sli_error:ratio_rate1h{{slo="{slo}"}} / on(slo) (1 - slo:objective:ratio{{slo="{slo}"}})', 12, w=6,
+         thresholds=[{"color": "green", "value": None}, {"color": "orange", "value": 1}, {"color": "red", "value": 6}],
+         desc="1 = spending the budget exactly over 30 days. Pages at 14.4 (1h) or 6 (6h).")
+    stat(f"{title}: objective", f'slo:objective:ratio{{slo="{slo}"}}', 18, w=6, unit="percentunit")
+    y += 4
+    ts(f"{title}: burn rate by window",
+       [(f'slo:sli_error:ratio_rate{w}{{slo="{slo}"}} / on(slo) (1 - slo:objective:ratio{{slo="{slo}"}})', w) for w in ("5m", "1h", "6h", "1d")],
+       w=12, desc="Burn rate = error ratio / error budget. Fast burn pages at 14.4 (1h & 5m) or 6 (6h & 30m).")
+    ts(f"{title}: error ratio", [(f'slo:sli_error:ratio_rate5m{{slo="{slo}"}}', "5m"), (f'slo:sli_error:ratio_rate1h{{slo="{slo}"}}', "1h"),
+                                 (f'1 - slo:objective:ratio{{slo="{slo}"}}', "budget")], "percentunit", w=12, x=12)
+    y += 8
+
+write("fincore-slo", "FinCore SLOs", "fincore-slo.json")
