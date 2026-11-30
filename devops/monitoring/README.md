@@ -21,9 +21,10 @@ docker compose -f devops/docker-compose.yml --profile monitoring up -d --build -
 |---|---|
 | `prometheus/prometheus.yml` | Scrapes the API (`:9090`), worker (`:9091`), Prometheus and Alertmanager every 5 s |
 | `prometheus/rules/fincore.yml` | 3 recording rules, 13 alerts (money, availability, outbox, security) |
+| `prometheus/slo/generate.py` | → `prometheus/rules/slo.yml`: 2 SLOs, 20 recording rules, 4 burn-rate alerts ([ADR 0010](../../docs/decisions/0010-slos-and-burn-rate-alerts.md)) |
 | `prometheus/tests/` | `generate.py` → `fincore_test.yml`: promtool unit tests, a firing test for every alert plus must-not-fire cases |
 | `alertmanager/alertmanager.yml` | Routing by severity; inhibition so one outage pages once; receivers are a no-op locally (Slack/email example inside) |
-| `grafana/generate.py` | → `grafana/dashboards/fincore-overview.json` (23 panels) |
+| `grafana/generate.py` | → `grafana/dashboards/`: **FinCore overview** (23 panels), **FinCore SLOs** (12 panels) |
 | `grafana/provisioning/` | Datasources (Prometheus, Alertmanager) and the dashboard provider |
 | `RUNBOOK.md` | What each alert means and what to do; every alert links here |
 
@@ -42,11 +43,14 @@ docker compose -f devops/docker-compose.yml --profile monitoring up -d --build -
 | FinCoreOutboxFailingEvents | warning | Events failing for 15 min |
 | FinCoreOutboxBacklogUnknown | warning | The backlog cannot be measured for 5 min |
 | FinCoreCredentialAttack | warning | > 0.2 refused credential attempts/s for 10 min |
+| FinCoreAvailabilityBudgetBurnFast / Slow | critical / warning | 5xx burning the 99.9% budget at 14.4× (1h&5m) or 6× (6h&30m) / 3× (1d&2h) or 1× (3d&6h) |
+| FinCoreLatencyBudgetBurnFast / Slow | critical / warning | requests > 100 ms burning the 99% budget, same windows |
 
 Thresholds come from the measured baseline in `docs/performance`, not from guesses.
 
 ## Changing things
 
+- **SLOs:** edit `slo/generate.py` and run it, then regenerate the tests.
 - **Rules:** edit `rules/fincore.yml`, add a firing test (and a must-not-fire
   case) in `tests/generate.py`, add a `RUNBOOK.md` section, then run
   `python3 devops/monitoring/prometheus/tests/generate.py`. The generator refuses

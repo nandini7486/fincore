@@ -1,0 +1,29 @@
+profile:          steady
+date:             2026-11-30T11:04:53Z
+commit:           41c9ca1 (+ uncommitted changes)
+cpu:              11th Gen Intel(R) Core(TM) i7-1185G7 @ 3.00GHz (8 threads)
+memory:           14 GiB
+os:               Linux 6.17.0-41-generic
+docker:           29.7.2
+k6:               k6 v2.4.0 (commit/dd9395906d, go1.27.3, linux/amd64)
+postgres:         16.16, default config
+api pool size:    10 (DB_MAX_CONNS)
+rate limits:      per-user 100000/s, money 100000/s (raised for the load test)
+users/accounts:   50
+load generator:   same machine as the stack (k6 in Docker, host network)
+
+k6 exit code:     0 (non-zero = a threshold failed: correctness, or the steady p99 guard)
+payments:         SUCCESS=22415
+ledger entries:   44830
+notifications:    22415
+outbox pending:   0 after drain
+max outbox lag:   0.9 s
+max lock waiters: 0
+pool waits:       8 acquires waited, 0.04806754 s total
+reconcile:        yes
+monitoring:       MONITORING=1 (Prometheus scraped the run)
+  requests:       API counted 49585, k6 sent 49585 (exact match)
+  p99:            server-side (histogram) 2.48918208414308 ms, client-side (k6) 2.674229919999997 ms
+  alerts fired:   0 during the run
+  SLO budget:     availability 1, latency 1 (1 = untouched)
+  verdict:        yes

@@ -197,3 +197,19 @@ API_DB_MAX_CONNS=20 devops/scripts/loadtest.sh ramp
 
 Requirements: Docker with Compose, `curl`, `jq`, `python3`. Results are written
 to `docs/performance/results/<date>-<profile>-pool<N>/`.
+
+## Metrics checked against k6 (Phase 8b)
+
+`MONITORING=1 devops/scripts/loadtest.sh steady` also runs Prometheus and
+compares what it recorded with what k6 measured independently
+([results](results/2026-11-30-steady-pool10/run.txt)):
+
+| Check | Result |
+|---|---|
+| Requests counted by the API (`fincore_http_requests_total`) vs sent by k6 | **49,585 = 49,585**, an exact match |
+| p99: server-side histogram vs client-side k6 | 2.49 ms vs 2.67 ms (server ≤ client, as it must be: the client adds network time) |
+| Alerts fired during healthy load | **0** (no false alarms) |
+| SLO budgets after the run | availability 1, latency 1 (untouched) |
+
+The dashboards and SLOs are built on these counters, so the numbers they
+show are the numbers that happened.

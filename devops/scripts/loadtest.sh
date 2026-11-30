@@ -6,7 +6,8 @@
 #
 # Usage: devops/scripts/loadtest.sh [steady|ramp|hot]
 # Env:   LOAD_USERS (default 50), API_DB_MAX_CONNS (default 10), KEEP=1 to
-#        leave the stack running afterwards.
+#        leave the stack running afterwards, MONITORING=1 to also run
+#        Prometheus + Alertmanager and check the metrics against k6 (ADR 0010).
 # Requires: docker (with compose), curl, jq.
 set -euo pipefail
 
@@ -14,6 +15,9 @@ PROFILE=${1:-steady}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 export COMPOSE_PROJECT_NAME=fincore-load
 export POSTGRES_PORT=55489 API_PORT=18380 API_METRICS_PORT=19390 WORKER_METRICS_PORT=19391
+export PROMETHEUS_PORT=19392 ALERTMANAGER_PORT=19393
+MON=${MONITORING:-0}
+PROM="http://127.0.0.1:$PROMETHEUS_PORT"
 export FINCORE_VERSION=${FINCORE_VERSION:-loadtest}
 export API_DB_MAX_CONNS=${API_DB_MAX_CONNS:-10}
 USERS=${LOAD_USERS:-50}
@@ -27,7 +31,8 @@ OUT="$ROOT/docs/performance/results/$(date +%Y-%m-%d)-$PROFILE-pool$API_DB_MAX_C
 # Never overwrite an earlier run (e.g. the committed baseline) from the same day.
 [ -e "$OUT" ] && OUT="$OUT-$(date +%H%M%S)"
 WORK=$(mktemp -d)
-dc() { docker compose -f "$ROOT/devops/docker-compose.yml" "$@"; }
+dc() { docker compose -f "$ROOT/devops/docker-compose.yml" --profile monitoring "$@"; }
+pq() { curl -s --get "$PROM/api/v1/query" --data-urlencode "query=$1" | jq -r '.data.result[0].value[1] // "none"'; }
 SAMPLER=""
 
 cleanup() {
@@ -44,7 +49,9 @@ mkdir -p "$OUT"
 echo "== stack (pool size $API_DB_MAX_CONNS)"
 dc --profile tools down -v --remove-orphans >/dev/null 2>&1 || true
 dc build --quiet
-dc up -d --wait --wait-timeout 120 postgres api worker
+SERVICES="postgres api worker"
+[ "$MON" = 1 ] && SERVICES="$SERVICES prometheus alertmanager"
+dc up -d --wait --wait-timeout 180 $SERVICES
 
 echo "== creating 1 admin + $USERS users"
 token() { dc run --rm -T fincorectl user create -name "$1" -email "$2" -role "$3" 2>/dev/null | sed -n 's/^API token: //p'; }
@@ -92,6 +99,32 @@ done
 kill "$SAMPLER" 2>/dev/null || true; SAMPLER=""
 RECONCILE=$(dc run --rm -T fincorectl reconcile 2>&1) && REC_OK=yes || REC_OK=NO
 
+MON_OK=yes
+if [ "$MON" = 1 ]; then
+  sleep 12 # final scrapes after k6 ends
+  K6_REQS=$(jq '.metrics.http_reqs.values.count' "$OUT/summary-$PROFILE.json")
+  API_REQS=$(pq 'sum(fincore_http_requests_total{job="fincore-api",route=~"/api/v1/.+"})')
+  RUN_S=$(( $(jq -r '.state.testRunDurationMs' "$OUT/summary-$PROFILE.json" | cut -d. -f1) / 1000 + 60 ))
+  FIRED=$(pq "count(max_over_time(ALERTS{alertstate=\"firing\"}[${RUN_S}s])) or vector(0)")
+  K6_P99=$(jq '.metrics.http_req_duration.values["p(99)"]' "$OUT/summary-$PROFILE.json")
+  PROM_P99=$(pq "histogram_quantile(0.99, sum by (le) (increase(fincore_http_request_duration_seconds_bucket{job=\"fincore-api\",route=~\"/api/v1/.+\"}[${RUN_S}s]))) * 1000")
+  AVAIL=$(pq 'slo:error_budget_remaining:ratio{slo="availability"}')
+  LAT=$(pq 'slo:error_budget_remaining:ratio{slo="latency"}')
+  [ "$K6_REQS" = "$API_REQS" ] || MON_OK=NO
+  [ "$FIRED" = 0 ] || MON_OK=NO
+  # Server-side p99 excludes network time, so it must not exceed the client's.
+  # The histogram is bucketed, so allow up to the next bucket boundary.
+  awk -v s="$PROM_P99" -v c="$K6_P99" 'BEGIN { exit !(s <= c * 2.5 + 1) }' || MON_OK=NO
+  {
+    echo "monitoring:       MONITORING=1 (Prometheus scraped the run)"
+    echo "  requests:       API counted $API_REQS, k6 sent $K6_REQS ($([ "$K6_REQS" = "$API_REQS" ] && echo exact match || echo MISMATCH))"
+    echo "  p99:            server-side (histogram) ${PROM_P99} ms, client-side (k6) ${K6_P99} ms"
+    echo "  alerts fired:   $FIRED during the run"
+    echo "  SLO budget:     availability $AVAIL, latency $LAT (1 = untouched)"
+    echo "  verdict:        $MON_OK"
+  } >"$OUT/monitoring.txt"
+fi
+
 {
   echo "profile:          $PROFILE"
   echo "date:             $(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -117,10 +150,11 @@ RECONCILE=$(dc run --rm -T fincorectl reconcile 2>&1) && REC_OK=yes || REC_OK=NO
   echo "max lock waiters: $(awk -F, 'NR>1 && $6!="" && $6>m {m=$6} END {print m+0}' "$OUT/samples.csv")"
   echo "pool waits:       $(metric $API_METRICS_PORT fincore_db_pool_empty_acquires_total) acquires waited, $(metric $API_METRICS_PORT fincore_db_pool_acquire_wait_seconds_total) s total"
   echo "reconcile:        $REC_OK"
+  if [ "$MON" = 1 ]; then cat "$OUT/monitoring.txt"; fi
 } | tee "$OUT/run.txt"
 echo "$RECONCILE" >"$OUT/reconcile.txt"
 
 python3 "$ROOT/devops/scripts/loadtest_report.py" "$WORK/raw/raw.csv.gz" "$OUT/summary-$PROFILE.json" "$OUT/run.txt" "$OUT/samples.csv" "$OUT"
 sed -n '/## Per stage/,/## Per endpoint/p' "$OUT/report.md"
 echo "results: $OUT"
-[ "$REC_OK" = yes ] && [ "$K6_EXIT" = 0 ]
+[ "$REC_OK" = yes ] && [ "$K6_EXIT" = 0 ] && [ "$MON_OK" = yes ]

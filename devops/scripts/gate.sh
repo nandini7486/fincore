@@ -9,6 +9,14 @@ set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT/backend"
 fail=0
+
+# Preflight: without the test database every database test fails at once and
+# buries the cause. Say it plainly instead.
+if ! psql "$FINCORE_TEST_DATABASE_URL" -qtAc 'SELECT 1' >/dev/null 2>&1; then
+  echo "== preflight: cannot reach FINCORE_TEST_DATABASE_URL (is the test database running?)"
+  echo "== GATE FAILED"
+  exit 1
+fi
 step() { echo "== $1"; }
 mark() { [ "$1" = 0 ] && echo "   ok" || { echo "   FAILED"; fail=1; }; }
 

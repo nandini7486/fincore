@@ -36,3 +36,7 @@ inhibit_rules:
     target_matchers: [alertname=~"FinCoreHigh5xxRate|FinCoreHighLatency|FinCoreOutbox.*|FinCoreReconcileStale"]
   - source_matchers: [alertname="FinCoreOutboxStuck"]
     target_matchers: [alertname="FinCoreOutboxLagging"]
+  # A fast SLO burn is also a slow one: page once, not twice.
+  - source_matchers: [alertname=~"FinCore(.+)BudgetBurnFast"]
+    target_matchers: [alertname=~"FinCore(.+)BudgetBurnSlow"]
+    equal: [slo]

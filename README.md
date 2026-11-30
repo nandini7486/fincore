@@ -30,7 +30,7 @@ balance updates, and an append-only audit log — built in Go on PostgreSQL.
 | 5 | Outbox, background worker, in-app notifications | ✅ Done |
 | 6 | Docker image, metrics, load test, V1 release | ✅ Done — **V1.0.0** |
 | 7 | Rate limiting, password login + JWT, login abuse protection | ✅ Done (7a, 7b, 7c) — **v1.1.0** |
-| 8 | Prometheus + Grafana dashboards and alerts | 🚧 8a monitoring stack and alerts done; 8b SLOs next |
+| 8 | Prometheus + Grafana dashboards and alerts | ✅ Done (8a, 8b) |
 
 Phase 2 is delivered in four PRs:
 
@@ -309,9 +309,10 @@ the start order, privileges and the metrics list.
 docker compose -f devops/docker-compose.yml --profile monitoring up -d --build --wait
 ```
 
-Grafana at http://127.0.0.1:3000 (dashboard **FinCore overview**), 13 tested
-alerts including **"the books do not balance"** (the worker reconciles every
-5 minutes), and a runbook for each. See
+Grafana at http://127.0.0.1:3000 (dashboards **FinCore overview** and
+**FinCore SLOs**), 17 tested alerts including **"the books do not balance"**
+(the worker reconciles every 5 minutes) and SLO burn-rate alerts
+(availability 99.9%, latency 99% < 100 ms), and a runbook for each. See
 [devops/monitoring](devops/monitoring/README.md) and
 [ADR 0009](docs/decisions/0009-monitoring-and-alerting.md).
 
@@ -475,6 +476,17 @@ docs/
 ```
 
 ## Changelog
+
+- **Phase 8b — SLOs:** availability (99.9% not 5xx) and latency (99% within
+  100 ms) SLOs generated from one definition, with multi-window multi-burn-rate
+  alerts (page and ticket, every burn pair tested in isolation), an SLO
+  dashboard, and `loadtest.sh MONITORING=1`, which checks Prometheus against k6
+  (exact request count, p99, no false alarms). Fixed: **4 checks that could not
+  fail** (`! … | grep -q` under `pipefail`), including compose-check's
+  "no token in logs" since 6a; Grafana **downloaded plugins from the internet** at
+  startup despite "nothing leaves the machine"; the gate now names a missing
+  test database instead of failing 100+ tests
+  ([ADR 0010](docs/decisions/0010-slos-and-burn-rate-alerts.md)). Phase 8 complete.
 
 - **Phase 8a — monitoring and alerts:** Prometheus v3.16.0, Alertmanager
   v0.35.1 and Grafana 13.3.2 under a `monitoring` Compose profile; the worker

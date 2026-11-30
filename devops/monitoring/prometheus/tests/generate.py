@@ -12,8 +12,11 @@ import pathlib
 import yaml
 
 HERE = pathlib.Path(__file__).parent
-RULES = yaml.safe_load((HERE.parent / "rules" / "fincore.yml").read_text())
-ALERTS = {r["alert"]: r for g in RULES["groups"] for r in g["rules"] if "alert" in r}
+RULE_FILES = ["fincore.yml", "slo.yml"]
+ALERTS = {r["alert"]: r
+          for f in RULE_FILES
+          for g in yaml.safe_load((HERE.parent / "rules" / f).read_text())["groups"]
+          for r in g["rules"] if "alert" in r}
 
 API = 'job="fincore-api",instance="api:9090"'
 WORKER = 'job="fincore-worker",instance="worker:9091"'
@@ -29,7 +32,7 @@ def ann(alert, **rendered):
 
 def fires(t, alert, labels, **rendered):
     return {"eval_time": t, "alertname": alert,
-            "exp_alerts": [{"exp_labels": {"severity": ALERTS[alert]["labels"]["severity"], **labels},
+            "exp_alerts": [{"exp_labels": {**ALERTS[alert]["labels"], **labels},
                             "exp_annotations": ann(alert, **rendered)}]}
 
 
@@ -162,6 +165,115 @@ tests = [
      "alert_rule_test": [quiet("20m", "FinCoreCredentialAttack")]},
 ]
 
+# --- SLOs (ADR 0010): availability 99.9%, latency 99% < 100 ms ---------------
+PAY = f'{API},method="POST",route="/api/v1/payments"'
+tests += [
+    {"name": "availability: 2% errors burn the budget fast (page) and slow (ticket)",
+     "interval": "1m",
+     "input_series": [
+         {"series": f'fincore_http_requests_total{{{PAY},status="201"}}', "values": "0+600x120"},
+         {"series": f'fincore_http_requests_total{{{PAY},status="503"}}', "values": "0+12x120"}],
+     "alert_rule_test": [
+         fires("90m", "FinCoreAvailabilityBudgetBurnFast", {},
+               description="1.961% of requests are failing with 5xx (SLO: 99.9% of API requests that do not fail with 5xx). At this rate the 30-day error budget lasts hours to days, not a month."),
+         fires("90m", "FinCoreAvailabilityBudgetBurnSlow", {},
+               description="1.961% of requests are failing with 5xx (SLO: 99.9% of API requests that do not fail with 5xx). Not urgent, but the 30-day error budget will run out before the month does.")]},
+    {"name": "availability: a steady 0.4% leak raises the ticket, never the page",
+     "interval": "1m",
+     "input_series": [
+         {"series": f'fincore_http_requests_total{{{PAY},status="201"}}', "values": "0+996x1600"},
+         {"series": f'fincore_http_requests_total{{{PAY},status="500"}}', "values": "0+4x1600"}],
+     "alert_rule_test": [
+         quiet("1560m", "FinCoreAvailabilityBudgetBurnFast"),
+         fires("1560m", "FinCoreAvailabilityBudgetBurnSlow", {},
+               description="0.4% of requests are failing with 5xx (SLO: 99.9% of API requests that do not fail with 5xx). Not urgent, but the 30-day error budget will run out before the month does.")]},
+    {"name": "availability: errors well inside the budget stay quiet; budget left is exact",
+     "interval": "1m",
+     "input_series": [
+         {"series": f'fincore_http_requests_total{{{PAY},status="201"}}', "values": "0+1999x300"},
+         {"series": f'fincore_http_requests_total{{{PAY},status="500"}}', "values": "0+1x300"}],
+     "alert_rule_test": [quiet("240m", "FinCoreAvailabilityBudgetBurnFast"), quiet("240m", "FinCoreAvailabilityBudgetBurnSlow")],
+     "promql_expr_test": [
+         {"expr": 'slo:sli_error:ratio_rate1h{slo="availability"}', "eval_time": "240m",
+          "exp_samples": [{"labels": 'slo:sli_error:ratio_rate1h{slo="availability"}', "value": 0.0005}]},
+         {"expr": 'slo:error_budget_remaining:ratio{slo="availability"}', "eval_time": "240m",
+          "exp_samples": [{"labels": 'slo:error_budget_remaining:ratio{slo="availability"}', "value": 0.5}]}]},
+    {"name": "availability: no errors at all is a 0 error ratio and a full budget, not missing",
+     "interval": "1m",
+     "input_series": [{"series": f'fincore_http_requests_total{{{PAY},status="201"}}', "values": "0+600x90"}],
+     "promql_expr_test": [
+         {"expr": 'slo:error_budget_remaining:ratio{slo="availability"}', "eval_time": "80m",
+          "exp_samples": [{"labels": 'slo:error_budget_remaining:ratio{slo="availability"}', "value": 1}]}]},
+    # Each burn-rate pair, isolated: the scenario fires that pair and not the other.
+    {"name": "fast pair 14.4x (1h/5m) alone: a sudden 10% burst after 6 healthy hours",
+     "interval": "1m",
+     "input_series": [
+         {"series": f'fincore_http_requests_total{{{PAY},status="201"}}', "values": "0+600x420"},
+         {"series": f'fincore_http_requests_total{{{PAY},status="503"}}', "values": "0x360 0+66x60"}],
+     "alert_rule_test": [fires("375m", "FinCoreAvailabilityBudgetBurnFast", {}, description='2.502% of requests are failing with 5xx (SLO: 99.9% of API requests that do not fail with 5xx). At this rate the 30-day error budget lasts hours to days, not a month.')]},
+    {"name": "fast pair 6x (6h/30m) alone: a steady 1% for 6 hours",
+     "interval": "1m",
+     "input_series": [
+         {"series": f'fincore_http_requests_total{{{PAY},status="201"}}', "values": "0+600x400"},
+         {"series": f'fincore_http_requests_total{{{PAY},status="503"}}', "values": "0+6x400"}],
+     "alert_rule_test": [fires("380m", "FinCoreAvailabilityBudgetBurnFast", {}, description='0.9901% of requests are failing with 5xx (SLO: 99.9% of API requests that do not fail with 5xx). At this rate the 30-day error budget lasts hours to days, not a month.')]},
+    {"name": "slow pair 1x (3d/6h) alone: a steady 0.2% for a day",
+     "interval": "1m",
+     "input_series": [
+         {"series": f'fincore_http_requests_total{{{PAY},status="201"}}', "values": "0+998x1600"},
+         {"series": f'fincore_http_requests_total{{{PAY},status="500"}}', "values": "0+2x1600"}],
+     "alert_rule_test": [quiet("1560m", "FinCoreAvailabilityBudgetBurnFast"),
+                         fires("1560m", "FinCoreAvailabilityBudgetBurnSlow", {}, description='0.2% of requests are failing with 5xx (SLO: 99.9% of API requests that do not fail with 5xx). Not urgent, but the 30-day error budget will run out before the month does.')]},
+    {"name": "slow pair 3x (1d/2h) alone: 0.4% for a day after two days of 20x busier clean traffic",
+     "interval": "1m",
+     "input_series": [
+         {"series": f'fincore_http_requests_total{{{PAY},status="201"}}', "values": "0+20000x2880 57600000+996x1600"},
+         {"series": f'fincore_http_requests_total{{{PAY},status="500"}}', "values": "0x2880 0+4x1600"}],
+     "alert_rule_test": [fires("4470m", "FinCoreAvailabilityBudgetBurnSlow", {}, description='0.4% of requests are failing with 5xx (SLO: 99.9% of API requests that do not fail with 5xx). Not urgent, but the 30-day error budget will run out before the month does.')],
+     "promql_expr_test": [
+         # proves the isolation: the 3-day ratio is below the 1x threshold,
+         # so only the 3x (1d/2h) pair can be the one firing
+         {"expr": 'slo:sli_error:ratio_rate3d{slo="availability"} < bool 0.001', "eval_time": "4300m",
+          "exp_samples": [{"labels": '{slo="availability"}', "value": 1}]}]},
+    {"name": "availability: the page stops within 30 min of the errors stopping (short windows)",
+     "interval": "1m",
+     "input_series": [
+         {"series": f'fincore_http_requests_total{{{PAY},status="201"}}', "values": "0+600x150"},
+         {"series": f'fincore_http_requests_total{{{PAY},status="503"}}', "values": "0+18x60 1080+0x90"}],
+     "alert_rule_test": [
+         fires("50m", "FinCoreAvailabilityBudgetBurnFast", {},
+               description="2.913% of requests are failing with 5xx (SLO: 99.9% of API requests that do not fail with 5xx). At this rate the 30-day error budget lasts hours to days, not a month."),
+         quiet("100m", "FinCoreAvailabilityBudgetBurnFast")]},
+    {"name": "availability: one failing request a minute is not enough traffic to page",
+     "interval": "1m",
+     "input_series": [{"series": f'fincore_http_requests_total{{{PAY},status="500"}}', "values": "0+1x120"}],
+     "alert_rule_test": [quiet("90m", "FinCoreAvailabilityBudgetBurnFast")]},
+    {"name": "health checks do not count: /readyz 503s are not API errors",
+     "interval": "1m",
+     "input_series": [
+         {"series": f'fincore_http_requests_total{{{PAY},status="201"}}', "values": "0+600x120"},
+         {"series": f'fincore_http_requests_total{{{API},method="GET",route="/readyz",status="503"}}', "values": "0+600x120"}],
+     "alert_rule_test": [quiet("90m", "FinCoreAvailabilityBudgetBurnFast")]},
+    {"name": "latency: 20% of requests over 100 ms burn the budget fast",
+     "interval": "1m",
+     "input_series": [
+         {"series": f'fincore_http_request_duration_seconds_bucket{{{PAY},le="0.1"}}', "values": "0+480x120"},
+         {"series": f'fincore_http_request_duration_seconds_count{{{PAY}}}', "values": "0+600x120"},
+         {"series": f'fincore_http_requests_total{{{PAY},status="201"}}', "values": "0+600x120"}],
+     "alert_rule_test": [
+         fires("90m", "FinCoreLatencyBudgetBurnFast", {},
+               description="20% of requests are slower than 100 ms (SLO: 99% of API requests answered within 100 ms). At this rate the 30-day error budget lasts hours to days, not a month."),
+         fires("90m", "FinCoreLatencyBudgetBurnSlow", {},
+               description="20% of requests are slower than 100 ms (SLO: 99% of API requests answered within 100 ms). Not urgent, but the 30-day error budget will run out before the month does.")]},
+    {"name": "latency: 0.5% slow requests are inside the budget",
+     "interval": "1m",
+     "input_series": [
+         {"series": f'fincore_http_request_duration_seconds_bucket{{{PAY},le="0.1"}}', "values": "0+597x300"},
+         {"series": f'fincore_http_request_duration_seconds_count{{{PAY}}}', "values": "0+600x300"},
+         {"series": f'fincore_http_requests_total{{{PAY},status="201"}}', "values": "0+600x300"}],
+     "alert_rule_test": [quiet("240m", "FinCoreLatencyBudgetBurnFast"), quiet("240m", "FinCoreLatencyBudgetBurnSlow")]},
+]
+
 # Every alert must have a test in which it fires: a new alert without one
 # fails here, and so in CI.
 fired = {t["alertname"] for g in tests for t in g.get("alert_rule_test", []) if t["exp_alerts"]}
@@ -178,7 +290,7 @@ broken = sorted(a for a, r in ALERTS.items() if r["annotations"]["runbook_url"].
 if broken:
     raise SystemExit(f"alerts whose runbook link has no heading in RUNBOOK.md: {broken}")
 
-out = {"rule_files": ["../rules/fincore.yml"], "evaluation_interval": "1m", "tests": tests}
+out = {"rule_files": [f"../rules/{f}" for f in RULE_FILES], "evaluation_interval": "1m", "tests": tests}
 header = "# GENERATED by generate.py from rules/fincore.yml. Do not edit by hand.\n"
 (HERE / "fincore_test.yml").write_text(header + yaml.safe_dump(out, sort_keys=False, width=200, allow_unicode=True))
 print(f"wrote {len(tests)} test groups covering {len({t['alertname'] for g in tests for t in g.get('alert_rule_test', [])})} alerts")
