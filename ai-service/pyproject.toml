@@ -1,0 +1,46 @@
+[project]
+name = "fincore-ai"
+version = "0.1.0"
+description = "FinCore AI service: read-only analytics over payment data (advisory, never moves money)."
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi",
+    "uvicorn",
+    "psycopg[binary,pool]",
+    "pyjwt[crypto]",
+    "prometheus-client",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",
+    "mypy",
+    "httpx2>=2.16.2",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fincore_ai"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py313"
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, isort, bugbear, pyupgrade, bandit (security), simplify
+select = ["E", "F", "I", "B", "UP", "S", "SIM"]
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S105", "S106", "S603", "S607"]  # asserts, test credentials and running the Go migrator are fine in tests
+
+[tool.mypy]
+strict = true
+python_version = "3.13"
+mypy_path = "src"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"

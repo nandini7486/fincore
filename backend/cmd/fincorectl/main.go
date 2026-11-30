@@ -6,6 +6,7 @@
 //	DATABASE_URL=postgres://... go run ./cmd/fincorectl reconcile [-json]
 //	DATABASE_URL=postgres://... go run ./cmd/fincorectl user set-password -email alice@example.com < password.txt
 //	go run ./cmd/fincorectl jwt-key generate
+//	echo "$JWT_SIGNING_KEY" | go run ./cmd/fincorectl jwt-key public
 //
 // set-password reads the password from the first line of stdin, never from
 // a flag, so it does not end up in shell history or the process list.
@@ -39,7 +40,8 @@ const usage = `usage:
   fincorectl user create -name NAME -email EMAIL [-role USER|ADMIN]
   fincorectl user set-password -email EMAIL   (password on stdin)
   fincorectl reconcile [-json]
-  fincorectl jwt-key generate`
+  fincorectl jwt-key generate
+  fincorectl jwt-key public   (signing key on stdin; prints the public key)`
 
 // errBooksUnbalanced makes reconcile exit 1 rather than 2.
 var errBooksUnbalanced = errors.New("reconciliation found problems")
@@ -64,6 +66,18 @@ func run(args []string) error {
 		return userSetPassword(args[2:], os.Stdin)
 	case len(args) >= 1 && args[0] == "reconcile":
 		return reconcileCmd(args[1:])
+	case len(args) == 2 && args[0] == "jwt-key" && args[1] == "public":
+		// The secret comes from stdin, never argv (shell history, ps).
+		line, err := bufio.NewReader(io.LimitReader(os.Stdin, 256)).ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		s, err := auth.NewSigner(strings.TrimSpace(line))
+		if err != nil {
+			return err
+		}
+		fmt.Println(s.PublicKey())
+		return nil
 	case len(args) == 2 && args[0] == "jwt-key" && args[1] == "generate":
 		key, err := auth.GenerateSigningKey()
 		if err != nil {

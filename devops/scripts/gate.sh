@@ -39,6 +39,14 @@ FINCORE_ADMIN_DATABASE_URL=$FINCORE_TEST_DATABASE_URL "$ROOT/devops/scripts/smok
 step "compose check (image + full stack)"
 "$ROOT/devops/scripts/compose-check.sh" 2>&1 | grep -E 'FAIL|compose-check:'; mark "${PIPESTATUS[0]}"
 
+step "AI service: ruff, mypy --strict, pytest (frozen lock)"
+UV=$(command -v uv || echo "$HOME/.local/bin/uv")
+( cd "$ROOT/ai-service" && "$UV" sync --frozen -q && "$UV" run ruff check -q . && "$UV" run ruff format --check -q . \
+  && "$UV" run mypy src | tail -1 && "$UV" run pytest -q -p no:cacheprovider | tail -1 ); mark $?
+
+step "AI service end to end (containers, with the Go API)"
+"$ROOT/devops/scripts/ai-check.sh" 2>&1 | grep -E 'FAIL|ai-check:'; mark "${PIPESTATUS[0]}"
+
 step "monitoring lint (promtool, amtool, generated files)"
 "$ROOT/devops/scripts/monitoring-lint.sh" 2>&1 | grep -E 'FAILED|stale'; mark "${PIPESTATUS[0]}"
 

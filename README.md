@@ -31,6 +31,7 @@ balance updates, and an append-only audit log — built in Go on PostgreSQL.
 | 6 | Docker image, metrics, load test, V1 release | ✅ Done — **V1.0.0** |
 | 7 | Rate limiting, password login + JWT, login abuse protection | ✅ Done (7a, 7b, 7c) — **v1.1.0** |
 | 8 | Prometheus + Grafana dashboards and alerts | ✅ Done (8a, 8b) |
+| 9 | Python fundamentals and FastAPI | 🚧 9a read-only AI service done; 9b synthetic data next |
 
 Phase 2 is delivered in four PRs:
 
@@ -316,6 +317,14 @@ Grafana at http://127.0.0.1:3000 (dashboards **FinCore overview** and
 [devops/monitoring](devops/monitoring/README.md) and
 [ADR 0009](docs/decisions/0009-monitoring-and-alerting.md).
 
+## AI service (Python, read-only)
+
+A separate FastAPI service for advisory analytics. It **cannot write to the
+database** and verifies FinCore access tokens with the **public key only**.
+First feature: failure analysis (FAILED payments by reason over time, admins
+only). See [ai-service/README.md](ai-service/README.md) and
+[ADR 0011](docs/decisions/0011-ai-service-read-only.md).
+
 ## Run locally (Go on the host)
 
 ```sh
@@ -376,6 +385,7 @@ Commands:
 | `go run ./cmd/fincorectl user create -name N -email E [-role ADMIN]` | Create a user and print its token |
 | `go run ./cmd/fincorectl user set-password -email E` | Set a password (read from stdin); ends the user's sessions |
 | `go run ./cmd/fincorectl jwt-key generate` | Print a new `JWT_SIGNING_KEY` |
+| `go run ./cmd/fincorectl jwt-key public` | Print the public key for a signing key read from stdin (for the AI service) |
 | `go run ./cmd/fincorectl reconcile [-json]` | Check the books balance; exit 0 OK, 1 problems found, 2 error |
 
 ## Test
@@ -476,6 +486,14 @@ docs/
 ```
 
 ## Changelog
+
+- **Phase 9a — read-only AI service:** `ai-service/` (Python 3.13, FastAPI,
+  uv): failure analysis; tokens verified with the public key only, with
+  immediate revocation across services; migration 12 gives `fincore_ai` SELECT
+  on three minimal views and nothing else; image, `ai` Compose profile,
+  Prometheus DNS discovery, `FinCoreAIServiceDown`; 97 Python tests,
+  `ai-check.sh` (26 checks) in CI and the gate
+  ([ADR 0011](docs/decisions/0011-ai-service-read-only.md)).
 
 - **Phase 8b — SLOs:** availability (99.9% not 5xx) and latency (99% within
   100 ms) SLOs generated from one definition, with multi-window multi-burn-rate

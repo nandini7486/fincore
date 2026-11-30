@@ -28,6 +28,8 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-fincore}
       APP_DB_USER: ${APP_DB_USER:-fincore_api}
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:-fincore_api_local_dev}
+      AI_DB_USER: ${AI_DB_USER:-fincore_ai_login}
+      AI_DB_PASSWORD: ${AI_DB_PASSWORD:-fincore_ai_local_dev}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
@@ -117,6 +119,27 @@ services:
       <<: *app-db
     healthcheck:
       disable: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # --- AI service (Phase 9, ADR 0011): opt in with --profile ai ---
+  # Advisory and read-only: it can never move money. It verifies access tokens
+  # with the PUBLIC key only:
+  #   JWT_PUBLIC_KEY=$(echo "$JWT_SIGNING_KEY" | docker compose ... run --rm -T fincorectl jwt-key public)
+  ai:
+    image: fincore-ai:${FINCORE_VERSION:-dev}
+    build:
+      context: ../ai-service
+    profiles: ["ai"]
+    environment:
+      DATABASE_URL: postgres://${AI_DB_USER:-fincore_ai_login}:${AI_DB_PASSWORD:-fincore_ai_local_dev}@postgres:5432/${POSTGRES_DB:-fincore}?sslmode=disable
+      JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:-}
+      METRICS_PORT: "9092"
+    ports:
+      - "127.0.0.1:${AI_PORT:-8090}:8000"
+      - "127.0.0.1:${AI_METRICS_PORT:-9094}:9092"
+    restart: unless-stopped
     depends_on:
       migrate:
         condition: service_completed_successfully

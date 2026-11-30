@@ -100,3 +100,51 @@ jobs:
         env:
           FINCORE_VERSION: ci-${{ github.sha }}
         run: devops/scripts/monitoring-check.sh
+
+  ai-service:
+    # The Python AI service (ADR 0011): lint, types, tests against a real
+    # PostgreSQL migrated by FinCore's own Go migrator, then the containers
+    # end to end with the Go API (cross-service login and revocation).
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: fincore
+          POSTGRES_PASSWORD: fincore_ci
+          POSTGRES_DB: fincore_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fincore -d fincore_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FINCORE_TEST_DATABASE_URL: postgres://fincore:fincore_ci@localhost:5432/fincore_test?sslmode=disable
+    defaults:
+      run:
+        working-directory: ai-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install uv (pinned)
+        run: pip install uv==0.13.10
+      - name: Install dependencies (frozen lock)
+        run: uv sync --frozen
+      - name: Lint
+        run: uv run ruff check . && uv run ruff format --check .
+      - name: Types (mypy --strict)
+        run: uv run mypy src
+      - name: Tests
+        run: uv run pytest
+      - name: AI service end to end (containers, with the Go API)
+        working-directory: .
+        env:
+          FINCORE_VERSION: ci-${{ github.sha }}
+        run: devops/scripts/ai-check.sh

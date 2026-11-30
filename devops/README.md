@@ -13,6 +13,7 @@ Everything needed to run and operate FinCore locally.
 | `scripts/gate.sh` | The phase gate: static checks, tests, migrations, smoke, compose check | Phase 6 |
 | `scripts/loadtest.sh`, `loadtest.js`, `loadtest_report.py` | k6 load test and its report ([results](../docs/performance/README.md)) | Phase 6 |
 | `monitoring/` | Prometheus, Alertmanager, Grafana: rules, tests, dashboards, runbook ([README](monitoring/README.md)) | Phase 8 |
+| `scripts/ai-check.sh` | AI service with the Go API in containers (cross-service login, read-only, outage) | Phase 9 |
 | `scripts/monitoring-lint.sh`, `monitoring-check.sh` | Monitoring: static checks; live stack with real alerts end to end | Phase 8 |
 
 CI lives in [`/.github/workflows`](../.github/workflows) at the repository root,

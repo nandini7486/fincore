@@ -65,6 +65,10 @@ func GenerateSigningKey() (string, error) {
 	return base64.StdEncoding.EncodeToString(seed), nil
 }
 
+// PublicKey returns the base64 Ed25519 public key, for services that verify
+// access tokens but must not be able to mint them (the AI service, ADR 0011).
+func (s *Signer) PublicKey() string { return base64.StdEncoding.EncodeToString(s.pub) }
+
 // WithClock replaces the time source (tests).
 func (s *Signer) WithClock(now func() time.Time) *Signer {
 	s.now = now

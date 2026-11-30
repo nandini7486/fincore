@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -166,4 +167,24 @@ func TestSignerKey(t *testing.T) {
 		t.Fatal("a token verified under a different key")
 	}
 	_ = jwt.SigningMethodEdDSA
+}
+
+// The public key verifies tokens and is the key the AI service is given:
+// it must match the private key, and derive the same key id.
+func TestPublicKey(t *testing.T) {
+	s, _ := testSigner(t)
+	raw, err := base64.StdEncoding.DecodeString(s.PublicKey())
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		t.Fatalf("public key %q: %v", s.PublicKey(), err)
+	}
+	tok, _, _ := s.Issue("u", 1)
+	parts := strings.Split(tok, ".")
+	sig, _ := base64.RawURLEncoding.DecodeString(parts[2])
+	if !ed25519.Verify(ed25519.PublicKey(raw), []byte(parts[0]+"."+parts[1]), sig) {
+		t.Fatal("a token does not verify under PublicKey()")
+	}
+	sum := sha256.Sum256(raw)
+	if got := hex.EncodeToString(sum[:8]); got != s.KeyID() {
+		t.Fatalf("key id from public key %s != signer key id %s", got, s.KeyID())
+	}
 }
