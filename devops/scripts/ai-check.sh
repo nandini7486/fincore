@@ -6,7 +6,10 @@
 #   - a real FAILED payment made through the Go API shows up in the analysis;
 #   - read-only from the outside: the AI database login cannot write, the
 #     container runs as non-root, and only the PUBLIC key is in its environment;
-#   - database outage -> 503 and recovery; Prometheus discovers the service.
+#   - database outage -> 503 and recovery; Prometheus discovers the service;
+#   - synthetic history (Phase 9b) loads through the image's fincorectl as the
+#     least-privilege login, reconciles, refuses a second load, and the AI
+#     service profiles its accounts.
 #
 # Usage: devops/scripts/ai-check.sh      (about 2 minutes)
 # Requires: docker (with compose), curl, jq, uuidgen.
@@ -64,6 +67,17 @@ check "cannot read the users table" 'grep -q "permission denied" <<<"$(ai_sql "S
 check "cannot write even with read-only switched off (privileges hold)" 'out=$(ai_sql "SET default_transaction_read_only = off" "SHOW transaction_read_only" "UPDATE accounts SET balance = balance + 1"); grep -q "^off$" <<<"$out" && grep -q "permission denied" <<<"$out"'
 check "can read its views" '[ "$(ai_sql "SELECT count(*) FROM ai_users")" -ge 0 ] 2>/dev/null'
 
+echo "== synthetic history (fincorectl in the image, app login)"
+# It ends 30 days ago, outside the default 7-day windows checked below.
+SYN_END=$(date -u -d '30 days ago' +%F)
+SEED_OUT=$(dc run --rm -T fincorectl seed synthetic -seed 7 -users 40 -days 30 -end "$SYN_END" 2>&1 || true)
+check "loads into the empty database and reconciles inside the load" 'grep -q "the books balance" <<<"$SEED_OUT"'
+REC=$(dc run --rm -T fincorectl reconcile 2>&1 || true)
+check "fincorectl reconcile: OK after the load" 'grep -q "^OK: the books balance" <<<"$REC"'
+AGAIN=$(dc run --rm -T fincorectl seed synthetic -seed 8 -users 40 -days 30 -end "$SYN_END" 2>&1; echo "exit=$?")
+check "a second load is refused (exit 2, database not empty)" 'grep -q "database is not empty" <<<"$AGAIN" && grep -q "exit=2" <<<"$AGAIN"'
+SYN_ACCT=$(dc exec -T postgres psql -U "${POSTGRES_USER:-fincore}" -d fincore -tA -c "SELECT receiver_account_id FROM payments WHERE type = 'TRANSFER' GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 1")
+
 echo "== Go login -> AI service, and cross-service revocation"
 user() { dc run --rm -T fincorectl user create -name "$1" -email "$2" -role "$3" 2>/dev/null | sed -n 's/^API token: //p'; }
 pw() { printf '%s\n' "$2" | dc run --rm -T fincorectl user set-password -email "$1" >/dev/null 2>&1; }
@@ -82,7 +96,12 @@ check "Go API recorded a FAILED payment (422 INSUFFICIENT_FUNDS)" '[ "$CODE" = 4
 get "$AI/v1/analytics/failures" "$ADMIN_JWT"
 check "Go-issued admin token accepted by the Python service" '[ "$CODE" = 200 ]'
 check "the analysis shows that failed payment (1 x INSUFFICIENT_FUNDS, 12.34)" '[ "$(jq -c ".by_reason" <<<"$BODY")" = "[{\"reason\":\"INSUFFICIENT_FUNDS\",\"count\":1,\"amount\":\"12.34\",\"share_of_failures\":1.0}]" ]'
+get "$AI/v1/analytics/accounts/$A" "$ADMIN_JWT"
+check "profile of alice's account: 1 failed attempt (INSUFFICIENT_FUNDS, 12.34)" '[ "$(jq -c "[.sent.attempts, .sent.failed, .sent.failure_reasons, .sent.max_amount, .account.status]" <<<"$BODY")" = "[1,1,{\"INSUFFICIENT_FUNDS\":1},\"12.34\",\"ACTIVE\"]" ]'
+get "$AI/v1/analytics/accounts/$SYN_ACCT?from=$(date -u -d '61 days ago' +%FT00:00:00Z)&to=${SYN_END}T00:00:00Z" "$ADMIN_JWT"
+check "profile of the busiest synthetic account: dozens of payments received" '[ "$CODE" = 200 ] && [ "$(jq .received.attempts <<<"$BODY")" -gt 20 ]'
 get "$AI/v1/analytics/failures" "$ALICE_JWT"; check "a user's token gets 403" '[ "$CODE" = 403 ]'
+get "$AI/v1/analytics/accounts/$A" "$ALICE_JWT"; check "...also for profiles (even of their own account)" '[ "$CODE" = 403 ]'
 get "$AI/v1/analytics/failures" "$ADMIN_API"; check "API tokens (fct_) are not accepted by the AI service" '[ "$CODE" = 401 ]'
 post /api/v1/auth/logout-all "$ADMIN_JWT"
 check "logout-all in Go" '[ "$CODE" = 204 ]'

@@ -4,6 +4,8 @@ Routes:
   GET /healthz                  liveness (no database)
   GET /readyz                   database reachable
   GET /v1/analytics/failures    failed payments by reason and time (ADMIN)
+  GET /v1/analytics/accounts/{account_id}
+                                one account's history profile (ADMIN)
 
 Every /v1 route needs a FinCore access token (from POST /api/v1/auth/login on
 the Go API). Errors use the same envelope as the Go API:
@@ -31,9 +33,13 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from fincore_ai import __version__
 from fincore_ai.analytics import Window, failure_analysis
 from fincore_ai.auth import InvalidToken, Verifier
+from fincore_ai.profile import account_profile
 
 log = logging.getLogger("fincore_ai")
 REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+# Canonical lowercase UUIDs only, as the Go API prints them: no braces, URNs,
+# upper case or missing hyphens (Python's uuid.UUID would accept all of those).
+ACCOUNT_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
 class ApiError(Exception):
@@ -207,20 +213,34 @@ def create_app(
         with pool.connection() as conn:
             return failure_analysis(conn, window)
 
+    @app.get("/v1/analytics/accounts/{account_id}")
+    def account(request: Request, account_id: str, _: Annotated[Identity, Depends(admin)]) -> dict[str, Any]:
+        if not ACCOUNT_ID.fullmatch(account_id):
+            raise ApiError(400, "INVALID_PARAMETER", "account_id must be a lowercase UUID.")
+        window = parse_window(request, max_window_days, allowed=PROFILE_PARAMS, default_days=30)
+        with pool.connection() as conn:
+            profile = account_profile(conn, account_id, window.start, window.end)
+        if profile is None:
+            raise ApiError(404, "NOT_FOUND", "Account not found.")
+        return profile
+
     return app
 
 
-ALLOWED_PARAMS = {"from", "to", "bucket"}
+FAILURE_PARAMS = frozenset({"from", "to", "bucket"})
+PROFILE_PARAMS = frozenset({"from", "to"})
 
 
-def parse_window(request: Request, max_days: int) -> Window:
+def parse_window(
+    request: Request, max_days: int, allowed: frozenset[str] = FAILURE_PARAMS, default_days: int = 7
+) -> Window:
     """Strict query parsing, like the Go API: unknown or repeated parameters,
     naive datetimes and oversized windows are refused, not guessed."""
     q = request.query_params
-    unknown = set(q.keys()) - ALLOWED_PARAMS
+    unknown = set(q.keys()) - allowed
     if unknown:
         raise ApiError(400, "INVALID_PARAMETER", f"Unknown parameter: {sorted(unknown)[0]}.")
-    for key in ALLOWED_PARAMS:
+    for key in sorted(allowed):
         if len(q.getlist(key)) > 1:
             raise ApiError(400, "INVALID_PARAMETER", f"{key} may be given only once.")
 
@@ -237,7 +257,7 @@ def parse_window(request: Request, max_days: int) -> Window:
         return t.astimezone(UTC)
 
     end = parse_time("to", datetime.now(UTC))
-    start = parse_time("from", end - timedelta(days=7))
+    start = parse_time("from", end - timedelta(days=default_days))
     bucket = q.get("bucket", "day")
     if bucket not in {"hour", "day"}:
         raise ApiError(400, "INVALID_PARAMETER", "bucket must be hour or day.")

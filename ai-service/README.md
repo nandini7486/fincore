@@ -14,6 +14,7 @@ FinCore's payment data. Phase 9, [ADR 0011](../docs/decisions/0011-ai-service-re
 | `GET` | `/healthz` | none | Process alive |
 | `GET` | `/readyz` | none | Database reachable |
 | `GET` | `/v1/analytics/failures?from=&to=&bucket=hour\|day` | FinCore access token, **ADMIN** | FAILED payments by reason and time, with zero-filled buckets |
+| `GET` | `/v1/analytics/accounts/{account_id}?from=&to=` | FinCore access token, **ADMIN** | One account's history profile (default: last 30 days) |
 
 `from` and `to` are ISO 8601 with a time zone; the default is the last 7 days.
 The window may be at most 92 days, and hourly buckets at most 7 days. Unknown
@@ -24,6 +25,33 @@ or repeated parameters are refused. Amounts are decimal strings.
  "by_reason": [{"reason": "INSUFFICIENT_FUNDS", "count": 3, "amount": "37.50", "share_of_failures": 0.6}],
  "series": [{"start": "2026-03-01T00:00:00+00:00", "payments": 4, "failed": 3, "by_reason": {"INSUFFICIENT_FUNDS": 2}}]}
 ```
+
+### Account profile
+
+How one account behaves over `[from, to)`: the features anomaly detection
+(Phase 10) starts from. Exact integers throughout; median and p95 are real
+payment amounts (`percentile_disc`).
+
+```json
+{"account": {"id": "...", "type": "USER", "status": "ACTIVE", "created_at": "..."},
+ "from": "...", "to": "...",
+ "sent": {"attempts": 41, "succeeded": 39, "failed": 2, "failure_rate": 0.0488,
+          "failure_reasons": {"INSUFFICIENT_FUNDS": 2}, "amount": "31250.00",
+          "median_amount": "700.00", "p95_amount": "2400.00", "max_amount": "3100.00", "counterparties": 9},
+ "received": {"...": "same shape"},
+ "net_flow": "-1250.00", "counterparties": 14, "new_counterparties": 3, "active_days": 22,
+ "first_payment_at": "...", "last_payment_at": "...", "sent_by_hour_utc": [0, 0, "... 24 counts"]}
+```
+
+`attempts` include FAILED payments; `amount` is what actually moved. A
+counterparty is *new* if the two accounts never paid each other before
+`from`. Account IDs must be canonical lowercase UUIDs.
+
+### Data to experiment on
+
+`fincorectl seed synthetic` loads months of seeded history into an empty
+database, with ground-truth anomaly labels
+([ADR 0012](../docs/decisions/0012-synthetic-payment-history.md)).
 
 ## Authentication
 

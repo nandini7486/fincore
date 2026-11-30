@@ -72,7 +72,7 @@ func Run(ctx context.Context, b db.SnapshotBeginner) (Report, error) {
 	var rep Report
 	err := db.WithSnapshotTx(ctx, b, func(tx pgx.Tx) error {
 		var err error
-		if rep, err = check(ctx, tx); err != nil {
+		if rep, err = Check(ctx, tx); err != nil {
 			return err
 		}
 		outcome := audit.Success
@@ -96,7 +96,10 @@ func Run(ctx context.Context, b db.SnapshotBeginner) (Report, error) {
 	return rep, err
 }
 
-func check(ctx context.Context, tx pgx.Tx) (Report, error) {
+// Check runs the checks inside tx, without auditing. Callers that write
+// money in bulk (package synthetic) use it to refuse to commit books that
+// do not balance; tx should see a consistent snapshot of the data.
+func Check(ctx context.Context, tx pgx.Tx) (Report, error) {
 	rep := Report{AccountMismatches: []AccountMismatch{}, PaymentProblems: []PaymentProblem{}}
 
 	err := tx.QueryRow(ctx, `

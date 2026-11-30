@@ -7,6 +7,7 @@
 //	DATABASE_URL=postgres://... go run ./cmd/fincorectl user set-password -email alice@example.com < password.txt
 //	go run ./cmd/fincorectl jwt-key generate
 //	echo "$JWT_SIGNING_KEY" | go run ./cmd/fincorectl jwt-key public
+//	DATABASE_URL=postgres://... go run ./cmd/fincorectl seed synthetic -seed 42 -end 2026-11-30 [-labels labels.json]
 //
 // set-password reads the password from the first line of stdin, never from
 // a flag, so it does not end up in shell history or the process list.
@@ -25,6 +26,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -41,7 +43,9 @@ const usage = `usage:
   fincorectl user set-password -email EMAIL   (password on stdin)
   fincorectl reconcile [-json]
   fincorectl jwt-key generate
-  fincorectl jwt-key public   (signing key on stdin; prints the public key)`
+  fincorectl jwt-key public   (signing key on stdin; prints the public key)
+  fincorectl seed synthetic [-seed N] [-users N] [-days N] [-end DATE] [-anomalies=false] [-labels FILE] [-dry-run]
+                              (empty database only)`
 
 // errBooksUnbalanced makes reconcile exit 1 rather than 2.
 var errBooksUnbalanced = errors.New("reconciliation found problems")
@@ -64,6 +68,8 @@ func run(args []string) error {
 		return userCreate(args[2:])
 	case len(args) >= 2 && args[0] == "user" && args[1] == "set-password":
 		return userSetPassword(args[2:], os.Stdin)
+	case len(args) >= 2 && args[0] == "seed" && args[1] == "synthetic":
+		return seedSynthetic(args[2:], time.Now())
 	case len(args) >= 1 && args[0] == "reconcile":
 		return reconcileCmd(args[1:])
 	case len(args) == 2 && args[0] == "jwt-key" && args[1] == "public":

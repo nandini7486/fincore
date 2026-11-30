@@ -65,7 +65,12 @@ def database() -> Iterator[dict[str, str]]:
         owner.execute(f'GRANT fincore_ai TO "{login}"')
         owner.execute(f'ALTER ROLE "{login}" SET default_transaction_read_only = on')
     try:
-        yield {"owner": owner_url, "ai": with_db(ADMIN_URL, name, login, password), "login": login}
+        yield {
+            "owner": owner_url,
+            "ai": with_db(ADMIN_URL, name, login, password),
+            "login": login,
+            "password": password,
+        }
     finally:
         with psycopg.connect(ADMIN_URL, autocommit=True) as admin:
             admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
