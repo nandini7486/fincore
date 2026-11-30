@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus"
@@ -160,4 +161,61 @@ func value(t *testing.T, reg *prometheus.Registry, name string) float64 {
 	}
 	t.Fatalf("metric %s not found", name)
 	return 0
+}
+
+func TestReconcileMetrics(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	r := metrics.NewReconcile(reg)
+	now := time.Unix(1_700_000_000, 0)
+
+	r.Observe(true, 0, 0, 0, nil, 120*time.Millisecond, now)
+	if v := value(t, reg, "fincore_reconcile_ok"); v != 1 {
+		t.Fatalf("ok after a balanced run = %v", v)
+	}
+	if v := value(t, reg, "fincore_reconcile_last_success_timestamp_seconds"); v != float64(now.Unix()) {
+		t.Fatalf("last success = %v", v)
+	}
+
+	r.Observe(false, 2, 1, -500, nil, time.Second, now.Add(time.Minute))
+	want := `
+# HELP fincore_reconcile_problems Problems found by the last completed reconciliation, by kind.
+# TYPE fincore_reconcile_problems gauge
+fincore_reconcile_problems{kind="account_mismatch"} 2
+fincore_reconcile_problems{kind="payment"} 1
+`
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(want), "fincore_reconcile_problems"); err != nil {
+		t.Fatal(err)
+	}
+	if value(t, reg, "fincore_reconcile_ok") != 0 || value(t, reg, "fincore_reconcile_ledger_sum_minor") != -500 {
+		t.Fatal("imbalance not reflected")
+	}
+
+	// A run that cannot complete keeps the last verdict and does not move
+	// last_success: an outage is not evidence about the books.
+	r.Observe(true, 0, 0, 0, errors.New("db down"), time.Second, now.Add(2*time.Minute))
+	if value(t, reg, "fincore_reconcile_ok") != 0 {
+		t.Fatal("a failed run changed the verdict")
+	}
+	if v := value(t, reg, "fincore_reconcile_last_success_timestamp_seconds"); v != float64(now.Add(time.Minute).Unix()) {
+		t.Fatalf("a failed run moved last success to %v", v)
+	}
+	if v := value(t, reg, "fincore_reconcile_last_run_timestamp_seconds"); v != float64(now.Add(2*time.Minute).Unix()) {
+		t.Fatalf("last run = %v", v)
+	}
+	if testutil.ToFloat64(counterNamed(t, reg, "fincore_reconcile_errors_total")) != 1 {
+		t.Fatal("error not counted")
+	}
+}
+
+func counterNamed(t *testing.T, reg *prometheus.Registry, name string) prometheus.Collector {
+	t.Helper()
+	mfs, _ := reg.Gather()
+	for _, mf := range mfs {
+		if mf.GetName() == name {
+			v := mf.GetMetric()[0].GetCounter().GetValue()
+			return prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "x", Help: "x"}, func() float64 { return v })
+		}
+	}
+	t.Fatalf("%s not found", name)
+	return nil
 }

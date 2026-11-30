@@ -12,7 +12,8 @@ Everything needed to run and operate FinCore locally.
 | `scripts/compose-check.sh` | Deployment gate: the Compose stack checked as an operator would | Phase 6 |
 | `scripts/gate.sh` | The phase gate: static checks, tests, migrations, smoke, compose check | Phase 6 |
 | `scripts/loadtest.sh`, `loadtest.js`, `loadtest_report.py` | k6 load test and its report ([results](../docs/performance/README.md)) | Phase 6 |
-| `monitoring/` | Prometheus and Grafana configuration | V2 |
+| `monitoring/` | Prometheus, Alertmanager, Grafana: rules, tests, dashboards, runbook ([README](monitoring/README.md)) | Phase 8 |
+| `scripts/monitoring-lint.sh`, `monitoring-check.sh` | Monitoring: static checks; live stack with real alerts end to end | Phase 8 |
 
 CI lives in [`/.github/workflows`](../.github/workflows) at the repository root,
 because GitHub only reads workflows from there.

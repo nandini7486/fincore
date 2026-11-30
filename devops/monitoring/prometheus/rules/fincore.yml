@@ -1,0 +1,137 @@
+# FinCore recording and alerting rules (ADR 0009).
+# Every alert has: severity (critical = act now, warning = act today), a
+# summary, a description with the live value, and a runbook link.
+# Unit tests: devops/monitoring/prometheus/tests/fincore_test.yml (promtool).
+groups:
+  - name: fincore-recording
+    rules:
+      - record: job:fincore_http_requests:rate5m
+        expr: sum by (job) (rate(fincore_http_requests_total[5m]))
+      # With no 5xx at all the numerator has no series; "or ... * 0" makes
+      # the ratio 0 instead of missing, so dashboards show 0, not "No data".
+      - record: job:fincore_http_5xx:ratio_rate5m
+        expr: |
+          (
+            sum by (job) (rate(fincore_http_requests_total{status=~"5.."}[5m]))
+              or
+            sum by (job) (rate(fincore_http_requests_total[5m])) * 0
+          )
+            /
+          sum by (job) (rate(fincore_http_requests_total[5m]))
+      - record: job:fincore_http_latency_seconds:p99_5m
+        expr: histogram_quantile(0.99, sum by (job, le) (rate(fincore_http_request_duration_seconds_bucket[5m])))
+
+  - name: fincore-money
+    rules:
+      - alert: FinCoreBooksUnbalanced
+        expr: fincore_reconcile_ok == 0
+        labels: {severity: critical}
+        annotations:
+          summary: "Reconciliation found the books do not balance"
+          description: "Money may be wrong. See fincore_reconcile_problems and fincore_reconcile_ledger_sum_minor, and run fincorectl reconcile -json for the exact accounts and payments."
+          runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincorebooksunbalanced"
+      - alert: FinCoreReconcileStale
+        expr: time() - fincore_reconcile_last_success_timestamp_seconds > 900
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Reconciliation has not completed for {{ $value | humanizeDuration }}"
+          description: "Nobody is checking that the books balance. The worker may be unable to reach the database."
+          runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincorereconcilestale"
+
+  - name: fincore-availability
+    rules:
+      - alert: FinCoreAPIDown
+        expr: up{job="fincore-api"} == 0 or absent(up{job="fincore-api"})
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "The FinCore API is not being scraped"
+          description: "Prometheus cannot reach the API metrics endpoint: the process is down or unreachable."
+          runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincoreapidown"
+      - alert: FinCoreWorkerDown
+        expr: up{job="fincore-worker"} == 0 or absent(up{job="fincore-worker"})
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "The FinCore worker is not being scraped"
+          description: "Notifications are not being delivered and reconciliation is not running."
+          runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincoreworkerdown"
+      - alert: FinCoreDatabaseUnavailable
+        expr: sum(rate(fincore_http_requests_total{route="/readyz", status="503"}[2m])) > 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "The API cannot reach PostgreSQL"
+          description: "/readyz is failing; every database-backed request returns 503 DATABASE_UNAVAILABLE."
+          runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincoredatabaseunavailable"
+      - alert: FinCoreHigh5xxRate
+        expr: job:fincore_http_5xx:ratio_rate5m{job="fincore-api"} > 0.01 and job:fincore_http_requests:rate5m{job="fincore-api"} > 0.1
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of API requests fail with 5xx"
+          description: "Includes 503 SERVICE_BUSY (lock contention) and DATABASE_UNAVAILABLE. Normal is 0."
+          runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincorehigh5xxrate"
+      - alert: FinCoreHighLatency
+        expr: job:fincore_http_latency_seconds:p99_5m{job="fincore-api"} > 0.25 and job:fincore_http_requests:rate5m{job="fincore-api"} > 0.1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "API p99 latency is {{ $value | humanizeDuration }}"
+          description: "Baseline p99 is ~3 ms; the measured knee is ~20 ms at 1,300 req/s (docs/performance). 250 ms means badly degraded."
+          runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincorehighlatency"
+      - alert: FinCoreDBPoolSaturated
+        expr: rate(fincore_db_pool_acquire_wait_seconds_total{job="fincore-api"}[5m]) > 0.5
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Requests spend {{ printf \"%.2f\" $value }}s per second waiting for a database connection"
+          description: "The connection pool (DB_MAX_CONNS) is too small for the load, or queries are slow."
+          runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincoredbpoolsaturated"
+
+  - name: fincore-outbox
+    rules:
+      - alert: FinCoreOutboxLagging
+        expr: fincore_outbox_oldest_pending_age_seconds > 60
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Notifications are {{ $value | humanizeDuration }} behind"
+          description: "The oldest undelivered outbox event is older than a minute. Payments are unaffected; notifications are late."
+          runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincoreoutboxlagging"
+      - alert: FinCoreOutboxStuck
+        expr: fincore_outbox_oldest_pending_age_seconds > 600
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "Notifications are {{ $value | humanizeDuration }} behind"
+          description: "Outbox delivery is stuck or far too slow."
+          runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincoreoutboxstuck"
+      - alert: FinCoreOutboxFailingEvents
+        expr: fincore_outbox_failing_events > 0
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} outbox events keep failing"
+          description: "Events are being retried with backoff. Their last_error column says why."
+          runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincoreoutboxfailingevents"
+      - alert: FinCoreOutboxBacklogUnknown
+        expr: fincore_outbox_backlog_scrape_error == 1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "The worker cannot measure the outbox backlog"
+          description: "The backlog query fails; lag alerts are blind until it works."
+          runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincoreoutboxbacklogunknown"
+
+  - name: fincore-security
+    rules:
+      - alert: FinCoreCredentialAttack
+        expr: sum(rate(fincore_rate_limited_total{limit=~"auth_failure|login_account"}[5m])) > 0.2
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Sustained credential guessing: {{ printf \"%.2f\" $value }} refused attempts per second"
+          description: "Rate limits are holding (ADR 0006, 0008); this is visibility. Check the audit log for auth.failure and auth.login by IP."
+          runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincorecredentialattack"

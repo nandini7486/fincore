@@ -35,7 +35,13 @@ Before work on a new phase starts, all of the following must pass on `main`.
    migrations, non-root distroless containers, least-privilege database
    login, metrics on internal ports only, reconcile, graceful stop, restart)
 
-CI runs 1-5 on every push and pull request.
+6. `devops/scripts/monitoring-lint.sh`: generated files current, promtool
+   config/rules/rule unit tests, amtool config
+7. `devops/scripts/monitoring-check.sh`: the stack with monitoring; every
+   dashboard query valid against live data; real alerts (worker down, books
+   unbalanced) fire into Alertmanager and resolve
+
+CI runs 1-7 on every push and pull request.
 
 ## Test layers
 
@@ -56,6 +62,7 @@ CI runs 1-5 on every push and pull request.
 | Adversarial | `httpapi/adversarial_test.go`, `httpapi/outage_test.go`, `migrations/concurrent_test.go`, `platform/httpx` | Hostile inputs never reach money code and never write: JSON smuggling, malformed bodies, 30 hostile amounts, hostile path IDs, keys, credentials, pagination; treasury unreachable; overflow fails atomically; database unreachable → fast 503; concurrent migrations; bounded cost of unauthenticated requests |
 | Authentication | `internal/auth` (password, JWT), `httpapi/session_test.go`, `migrations`, `smoke.sh`, `compose-check.sh` | argon2id policy, bounded and tamper-proof; 22 hostile JWTs refused; rotation, reuse ends every session, concurrent refresh gives exactly one success, immediate revocation, live roles, indistinguishable and equal-time login failures, no secrets in logs |
 | Login abuse | `httpapi/abuse_test.go`, `auth/policy_test.go`, `audit`, `smoke.sh`, `compose-check.sh` | Per-account throttling across IPs, exact under concurrency, no oracle; password change incl. concurrent changes; NFKC policy; hostile auth inputs; NUL cannot evade the audit log |
+| Monitoring | `devops/monitoring/prometheus/tests` (promtool), `monitoring-lint.sh`, `monitoring-check.sh`, `metrics` + `cmd/worker` (reconcile metrics) | Every alert fires when it should and not on noise (19 test groups, rendered text asserted); every dashboard query valid; worker-down and books-unbalanced alerts end to end into Alertmanager; a tampered balance is detected by the real worker |
 | Rate limiting | `internal/ratelimit`, `httpapi/ratelimit_test.go`, `compose-check.sh` | Exact burst/refill on a fake clock, memory bound, LRU never resets a busy key, concurrency-exact; unaudited refusals; valid tokens never blocked by IP; refused payments keep their key; no auth bypass |
 | Deployment | `devops/scripts/compose-check.sh` | The image and Compose stack work; the app login cannot modify ledger/audit rows (checks confirmed to fail when run as the owner) |
 

@@ -1,0 +1,134 @@
+# FinCore alert runbook
+
+Every alert in `prometheus/rules/fincore.yml` links here. **Critical** means
+act now; **warning** means act today. Commands assume the repository root
+and the Compose stack (`dc` = `docker compose -f devops/docker-compose.yml`).
+
+First moves for any alert:
+
+1. Open Grafana → **FinCore overview** (`http://127.0.0.1:3000`). The Health row
+   shows books, reconciliation age, API, worker, and firing alerts.
+2. Check the logs for the request IDs involved: `dc logs --tail 200 api worker`.
+3. Alertmanager (`http://127.0.0.1:19093`) shows what is firing and what is
+   inhibited (one outage pages once; follow-on alerts are suppressed).
+
+---
+
+## FinCoreBooksUnbalanced
+**Critical.** Periodic reconciliation found the books do not balance: the
+ledger does not sum to zero, an account balance differs from its ledger
+entries, or a payment has the wrong entries. **Money may be wrong.**
+
+1. Get the details: `dc run --rm fincorectl reconcile -json`. It lists the
+   exact accounts and payments.
+2. **Do not "fix" balances by hand.** The ledger is append-only and is the
+   source of truth; a balance that disagrees with it is the suspect.
+3. Find out how it happened. Check the `audit_log` around the affected
+   accounts' last payments, and look for anything that wrote to `accounts`
+   outside the API, such as a manual SQL session or a migration.
+4. Corrections go through a reviewed, audited process (an adjusting payment),
+   never a silent `UPDATE`.
+5. The alert resolves on the next reconciliation that finds the books balanced.
+
+## FinCoreReconcileStale
+**Warning.** Reconciliation has not completed for 15 minutes, so nobody is
+checking the books.
+
+- The worker is up but the reconciliation fails: look for `reconciliation failed to run`
+  in `dc logs worker`. It is usually the database (see FinCoreDatabaseUnavailable).
+- `RECONCILE_INTERVAL=off` disables it on purpose. Re-enable it.
+
+## FinCoreAPIDown
+**Critical.** Prometheus cannot scrape the API for 1 minute, or the target
+is missing entirely.
+
+- `dc ps api`, then `dc logs --tail 100 api`. Startup fails if `DATABASE_URL`,
+  `JWT_SIGNING_KEY` or a rate-limit setting is invalid; the log says which.
+- After a crash, `restart: unless-stopped` restarts it. A restart loop shows a growing `RestartCount`.
+- The 5xx, latency and pool alerts for the API are inhibited while this fires.
+
+## FinCoreWorkerDown
+**Critical.** The worker is not running: notifications are not delivered
+and the books are not being reconciled. Payments still work, and events
+queue safely in the outbox.
+
+- `dc ps worker`, `dc logs --tail 100 worker`, then `dc up -d worker`.
+- When it is back, the queued events drain (about 1,000 per second, see
+  `docs/performance`). Outbox and reconciliation alerts are inhibited meanwhile.
+
+## FinCoreDatabaseUnavailable
+**Critical.** `/readyz` fails: the API cannot reach PostgreSQL. Every
+database route returns `503 DATABASE_UNAVAILABLE` with `Retry-After`, and
+nothing is half-written.
+
+- `dc ps postgres`, `dc logs --tail 100 postgres`. Check disk space and the
+  connection limit (`SELECT count(*) FROM pg_stat_activity`).
+- The API and worker reconnect by themselves when the database returns
+  (tested by `compose-check.sh`); no restart is needed.
+
+## FinCoreHigh5xxRate
+**Critical.** More than 1% of API requests fail with 5xx for 5 minutes,
+with enough traffic to judge (> 0.1 req/s).
+
+- In Grafana, check **Responses by status** and **Payments by outcome** to see which status codes and routes.
+- `503 SERVICE_BUSY` means lock contention, usually on one hot account
+  (see `docs/performance`, hot-account profile): look at `lock_waiters` and the
+  slow-request logs.
+- `503 DATABASE_UNAVAILABLE` means the database: see above.
+- `500 INTERNAL` means a bug. The logs have the request ID and the error. Every
+  failure is rolled back, so retries with the same `Idempotency-Key` are safe.
+
+## FinCoreHighLatency
+**Warning.** API p99 has been above 250 ms for 10 minutes. The baseline is
+about 3 ms, and the measured knee is about 20 ms at 1,300 req/s.
+
+- Check **Time waiting for a connection** in Grafana (the pool). See FinCoreDBPoolSaturated.
+- Check **p99 by route**. A single route points to one query; all routes point to CPU or the database.
+- The load-test report (`docs/performance`) explains the known limits: CPU, then pool size, then row locks.
+
+## FinCoreDBPoolSaturated
+**Warning.** Requests spend more than 0.5 s per second waiting for a
+database connection.
+
+- Raise `DB_MAX_CONNS`: 20 halved p99 near the knee in the load test. Keep it
+  well under PostgreSQL's `max_connections` across all replicas.
+- If the pool is busy because queries are slow, find them first with `pg_stat_activity` and `pg_stat_statements`.
+
+## FinCoreOutboxStuck
+**Critical.** The oldest undelivered event is more than 10 minutes old. It is
+the same situation as FinCoreOutboxLagging below, only worse; it inhibits the
+lagging alert. Start with "Is the worker up?".
+
+## FinCoreOutboxLagging
+**Warning.** The oldest undelivered event is more than 1 minute old.
+Notifications are late. Money is not affected: payments commit before
+events are delivered.
+
+- Is the worker up? (FinCoreWorkerDown inhibits these.)
+- Is it keeping up? Compare **Events handled** with the payment rate. One worker
+  delivers about 1,000 events per second. Run more workers if needed:
+  `FOR UPDATE SKIP LOCKED` makes that safe.
+- Are events failing? See FinCoreOutboxFailingEvents.
+
+## FinCoreOutboxFailingEvents
+**Warning.** Events keep failing for 15 minutes and are retried with backoff.
+
+- `SELECT id, event_type, attempts, last_error, next_attempt_at FROM outbox_events WHERE processed_at IS NULL AND last_error IS NOT NULL ORDER BY created_at LIMIT 20;`
+- `last_error` says why: for example, an unknown event type (deploy the
+  handler), or an invalid payload (a bug in the producer). A failing event
+  never blocks the others.
+
+## FinCoreOutboxBacklogUnknown
+**Warning.** The worker cannot run its backlog query, so the lag alerts are
+blind. This is usually the database or a permissions change for `fincore_app`
+on `outbox_events`.
+
+## FinCoreCredentialAttack
+**Warning.** Rate limits have been refusing more than 0.2 credential
+attempts per second for 10 minutes: bad tokens per IP, or password attempts
+per account. The limits are holding (ADR 0006, 0008); this alert is for visibility.
+
+- See who and where: `SELECT ip_address, action, count(*) FROM audit_log WHERE action IN ('auth.failure', 'auth.login') AND outcome = 'FAILURE' AND created_at > now() - interval '1 hour' GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20;`
+- Refusals beyond the limit are not audited by design; the metric counts them.
+- A targeted account's *password* login stays throttled while the attack
+  continues (ADR 0008, trade-off). Its API tokens and sessions keep working.

@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Generates fincore_test.yml (promtool rule unit tests).
+
+Static annotation text is read from the rules file, so a test can never
+drift from the rule it checks. Templated text ($value) is written out here:
+those strings are exactly what the on-call engineer will read.
+
+Run after changing rules:  python3 devops/monitoring/prometheus/tests/generate.py
+CI then runs:              promtool test rules fincore_test.yml
+"""
+import pathlib
+import yaml
+
+HERE = pathlib.Path(__file__).parent
+RULES = yaml.safe_load((HERE.parent / "rules" / "fincore.yml").read_text())
+ALERTS = {r["alert"]: r for g in RULES["groups"] for r in g["rules"] if "alert" in r}
+
+API = 'job="fincore-api",instance="api:9090"'
+WORKER = 'job="fincore-worker",instance="worker:9091"'
+
+
+def ann(alert, **rendered):
+    """The alert's annotations, with templated fields replaced by their
+    expected rendering."""
+    a = dict(ALERTS[alert]["annotations"])
+    a.update(rendered)
+    return a
+
+
+def fires(t, alert, labels, **rendered):
+    return {"eval_time": t, "alertname": alert,
+            "exp_alerts": [{"exp_labels": {"severity": ALERTS[alert]["labels"]["severity"], **labels},
+                            "exp_annotations": ann(alert, **rendered)}]}
+
+
+def quiet(t, alert):
+    return {"eval_time": t, "alertname": alert, "exp_alerts": []}
+
+
+tests = [
+    # --- money -------------------------------------------------------------
+    {"name": "books unbalanced fires immediately; balanced books stay quiet",
+     "interval": "1m",
+     "input_series": [{"series": f"fincore_reconcile_ok{{{WORKER}}}", "values": "1 1 0 0"}],
+     "alert_rule_test": [quiet("1m", "FinCoreBooksUnbalanced"),
+                         fires("2m", "FinCoreBooksUnbalanced", {"job": "fincore-worker", "instance": "worker:9091"})]},
+    {"name": "reconciliation stale after 15 min, not while it keeps succeeding",
+     "interval": "1m",
+     "input_series": [
+         {"series": f'fincore_reconcile_last_success_timestamp_seconds{{{WORKER},case="stale"}}', "values": "0x30"},
+         {"series": f'fincore_reconcile_last_success_timestamp_seconds{{{WORKER},case="fresh"}}', "values": "0+60x30"}],
+     "alert_rule_test": [quiet("19m", "FinCoreReconcileStale"),
+                         fires("25m", "FinCoreReconcileStale", {"job": "fincore-worker", "instance": "worker:9091", "case": "stale"},
+                               summary="Reconciliation has not completed for 25m 0s")]},
+    # --- availability ------------------------------------------------------
+    {"name": "API down after 1 minute; a blip shorter than that does not page",
+     "interval": "1m",
+     "input_series": [{"series": f"up{{{API}}}", "values": "1 0 1 1 0 0 0"},
+                      {"series": f"up{{{WORKER}}}", "values": "1x6"}],
+     "alert_rule_test": [quiet("1m", "FinCoreAPIDown"),  # during the 1-minute blip
+                         quiet("3m", "FinCoreAPIDown"),
+                         fires("6m", "FinCoreAPIDown", {"job": "fincore-api", "instance": "api:9090"}),
+                         quiet("6m", "FinCoreWorkerDown")]},
+    {"name": "API never scraped at all (target missing) still pages",
+     "interval": "1m",
+     "input_series": [{"series": f"up{{{WORKER}}}", "values": "1x5"}],
+     "alert_rule_test": [fires("3m", "FinCoreAPIDown", {"job": "fincore-api"})]},
+    {"name": "worker down",
+     "interval": "1m",
+     "input_series": [{"series": f"up{{{WORKER}}}", "values": "1 0 0 0"},
+                      {"series": f"up{{{API}}}", "values": "1x3"}],
+     "alert_rule_test": [fires("3m", "FinCoreWorkerDown", {"job": "fincore-worker", "instance": "worker:9091"}),
+                         quiet("3m", "FinCoreAPIDown")]},
+    {"name": "database unavailable when /readyz keeps returning 503",
+     "interval": "1m",
+     "input_series": [
+         {"series": f'fincore_http_requests_total{{{API},method="GET",route="/readyz",status="200"}}', "values": "0+12x10"},
+         {"series": f'fincore_http_requests_total{{{API},method="GET",route="/readyz",status="503"}}', "values": "0x4 0+12x5"}],
+     "alert_rule_test": [quiet("4m", "FinCoreDatabaseUnavailable"),
+                         fires("8m", "FinCoreDatabaseUnavailable", {})]},
+    {"name": "5xx ratio over 1% with real traffic pages",
+     "interval": "1m",
+     "input_series": [
+         {"series": f'fincore_http_requests_total{{{API},method="POST",route="/api/v1/payments",status="201"}}', "values": "0+600x20"},
+         {"series": f'fincore_http_requests_total{{{API},method="POST",route="/api/v1/payments",status="503"}}', "values": "0+12x20"}],
+     "alert_rule_test": [fires("15m", "FinCoreHigh5xxRate", {"job": "fincore-api"}, summary="1.961% of API requests fail with 5xx")]},
+    {"name": "5xx below 1% stays quiet",
+     "interval": "1m",
+     "input_series": [
+         {"series": f'fincore_http_requests_total{{{API},method="POST",route="/api/v1/payments",status="201"}}', "values": "0+600x20"},
+         {"series": f'fincore_http_requests_total{{{API},method="POST",route="/api/v1/payments",status="500"}}', "values": "0+3x20"}],
+     "alert_rule_test": [quiet("15m", "FinCoreHigh5xxRate")]},
+    {"name": "too little traffic to judge: 1 request a minute, all failing, does not page",
+     "interval": "1m",
+     "input_series": [
+         {"series": f'fincore_http_requests_total{{{API},method="GET",route="/api/v1/me",status="500"}}', "values": "0+1x20"}],
+     "alert_rule_test": [quiet("15m", "FinCoreHigh5xxRate")]},
+    {"name": "the 5xx ratio is 0 (not missing) when there are no 5xx at all",
+     "interval": "1m",
+     "input_series": [
+         {"series": f'fincore_http_requests_total{{{API},method="GET",route="/api/v1/me",status="200"}}', "values": "0+60x10"}],
+     "promql_expr_test": [{"expr": 'job:fincore_http_5xx:ratio_rate5m', "eval_time": "8m",
+                           "exp_samples": [{"labels": 'job:fincore_http_5xx:ratio_rate5m{job="fincore-api"}', "value": 0}]}]},
+    {"name": "p99 latency over 250 ms for 10 minutes",
+     "interval": "1m",
+     "input_series": [
+         {"series": f'fincore_http_request_duration_seconds_bucket{{{API},method="GET",route="/api/v1/me",le="0.1"}}', "values": "0x30"},
+         {"series": f'fincore_http_request_duration_seconds_bucket{{{API},method="GET",route="/api/v1/me",le="0.5"}}', "values": "0+60x30"},
+         {"series": f'fincore_http_request_duration_seconds_bucket{{{API},method="GET",route="/api/v1/me",le="+Inf"}}', "values": "0+60x30"},
+         {"series": f'fincore_http_requests_total{{{API},method="GET",route="/api/v1/me",status="200"}}', "values": "0+60x30"}],
+     "alert_rule_test": [quiet("10m", "FinCoreHighLatency"),
+                         fires("20m", "FinCoreHighLatency", {"job": "fincore-api"}, summary="API p99 latency is 496ms")]},
+    {"name": "fast requests stay quiet",
+     "interval": "1m",
+     "input_series": [
+         {"series": f'fincore_http_request_duration_seconds_bucket{{{API},method="GET",route="/api/v1/me",le="0.005"}}', "values": "0+60x30"},
+         {"series": f'fincore_http_request_duration_seconds_bucket{{{API},method="GET",route="/api/v1/me",le="+Inf"}}', "values": "0+60x30"},
+         {"series": f'fincore_http_requests_total{{{API},method="GET",route="/api/v1/me",status="200"}}', "values": "0+60x30"}],
+     "alert_rule_test": [quiet("20m", "FinCoreHighLatency")]},
+    {"name": "database pool saturated",
+     "interval": "1m",
+     "input_series": [{"series": f"fincore_db_pool_acquire_wait_seconds_total{{{API}}}", "values": "0+60x30"}],
+     "alert_rule_test": [quiet("10m", "FinCoreDBPoolSaturated"),
+                         fires("20m", "FinCoreDBPoolSaturated", {"job": "fincore-api", "instance": "api:9090"},
+                               summary="Requests spend 1.00s per second waiting for a database connection")]},
+    # --- outbox -------------------------------------------------------------
+    {"name": "outbox lagging, then stuck",
+     "interval": "1m",
+     "input_series": [{"series": f"fincore_outbox_oldest_pending_age_seconds{{{WORKER}}}", "values": "0 0+60x20"}],
+     "alert_rule_test": [quiet("2m", "FinCoreOutboxLagging"),
+                         fires("8m", "FinCoreOutboxLagging", {"job": "fincore-worker", "instance": "worker:9091"},
+                               summary="Notifications are 7m 0s behind"),
+                         quiet("8m", "FinCoreOutboxStuck"),
+                         fires("17m", "FinCoreOutboxStuck", {"job": "fincore-worker", "instance": "worker:9091"},
+                               summary="Notifications are 16m 0s behind")]},
+    {"name": "a lag that recovers inside 5 minutes does not page",
+     "interval": "1m",
+     "input_series": [{"series": f"fincore_outbox_oldest_pending_age_seconds{{{WORKER}}}", "values": "0 120 180 240 0 0 0 0 0"}],
+     "alert_rule_test": [quiet("3m", "FinCoreOutboxLagging"),  # during the lag
+                         quiet("8m", "FinCoreOutboxLagging")]},
+    {"name": "failing events for 15 minutes",
+     "interval": "1m",
+     "input_series": [{"series": f"fincore_outbox_failing_events{{{WORKER}}}", "values": "2x20"}],
+     "alert_rule_test": [quiet("10m", "FinCoreOutboxFailingEvents"),
+                         fires("16m", "FinCoreOutboxFailingEvents", {"job": "fincore-worker", "instance": "worker:9091"},
+                               summary="2 outbox events keep failing")]},
+    {"name": "backlog cannot be measured",
+     "interval": "1m",
+     "input_series": [{"series": f"fincore_outbox_backlog_scrape_error{{{WORKER}}}", "values": "0 1x10"}],
+     "alert_rule_test": [fires("7m", "FinCoreOutboxBacklogUnknown", {"job": "fincore-worker", "instance": "worker:9091"})]},
+    # --- security -------------------------------------------------------------
+    {"name": "sustained credential guessing, not a single burst",
+     "interval": "1m",
+     "input_series": [
+         {"series": f'fincore_rate_limited_total{{{API},limit="login_account"}}', "values": "0+30x30"},
+         {"series": f'fincore_rate_limited_total{{{API},limit="user"}}', "values": "0+600x30"}],
+     "alert_rule_test": [fires("20m", "FinCoreCredentialAttack", {},
+                               summary="Sustained credential guessing: 0.50 refused attempts per second")]},
+    {"name": "per-user throttling of a busy client is not an attack",
+     "interval": "1m",
+     "input_series": [{"series": f'fincore_rate_limited_total{{{API},limit="user"}}', "values": "0+600x30"}],
+     "alert_rule_test": [quiet("20m", "FinCoreCredentialAttack")]},
+]
+
+# Every alert must have a test in which it fires: a new alert without one
+# fails here, and so in CI.
+fired = {t["alertname"] for g in tests for t in g.get("alert_rule_test", []) if t["exp_alerts"]}
+untested = sorted(set(ALERTS) - fired)
+if untested:
+    raise SystemExit(f"alerts without a firing test: {untested}")
+
+# Every alert's runbook link must point at a heading in RUNBOOK.md
+# (GitHub anchor rules), so a page never links to nothing.
+import re
+runbook = (HERE.parent.parent / "RUNBOOK.md").read_text()
+anchors = {re.sub(r"[^a-z0-9 -]", "", h.lower()).replace(" ", "-") for h in re.findall(r"^## (.+)$", runbook, re.M)}
+broken = sorted(a for a, r in ALERTS.items() if r["annotations"]["runbook_url"].split("#", 1)[1] not in anchors)
+if broken:
+    raise SystemExit(f"alerts whose runbook link has no heading in RUNBOOK.md: {broken}")
+
+out = {"rule_files": ["../rules/fincore.yml"], "evaluation_interval": "1m", "tests": tests}
+header = "# GENERATED by generate.py from rules/fincore.yml. Do not edit by hand.\n"
+(HERE / "fincore_test.yml").write_text(header + yaml.safe_dump(out, sort_keys=False, width=200, allow_unicode=True))
+print(f"wrote {len(tests)} test groups covering {len({t['alertname'] for g in tests for t in g.get('alert_rule_test', [])})} alerts")

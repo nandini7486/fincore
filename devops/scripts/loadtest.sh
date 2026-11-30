@@ -24,6 +24,8 @@ export RATE_LIMIT_USER_PER_SEC=${RATE_LIMIT_USER_PER_SEC:-100000} RATE_LIMIT_USE
 export RATE_LIMIT_MONEY_PER_SEC=${RATE_LIMIT_MONEY_PER_SEC:-100000} RATE_LIMIT_MONEY_BURST=${RATE_LIMIT_MONEY_BURST:-100000}
 K6_IMAGE=${K6_IMAGE:-grafana/k6:2.4.0}
 OUT="$ROOT/docs/performance/results/$(date +%Y-%m-%d)-$PROFILE-pool$API_DB_MAX_CONNS"
+# Never overwrite an earlier run (e.g. the committed baseline) from the same day.
+[ -e "$OUT" ] && OUT="$OUT-$(date +%H%M%S)"
 WORK=$(mktemp -d)
 dc() { docker compose -f "$ROOT/devops/docker-compose.yml" "$@"; }
 SAMPLER=""
@@ -93,7 +95,8 @@ RECONCILE=$(dc run --rm -T fincorectl reconcile 2>&1) && REC_OK=yes || REC_OK=NO
 {
   echo "profile:          $PROFILE"
   echo "date:             $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  echo "commit:           $(git -C "$ROOT" rev-parse --short HEAD)$(git -C "$ROOT" diff --quiet || echo ' (+ uncommitted changes)')"
+  # Results of runs (including this one) are not "uncommitted code".
+  echo "commit:           $(git -C "$ROOT" rev-parse --short HEAD)$(git -C "$ROOT" diff --quiet -- . ':(exclude)docs/performance' || echo ' (+ uncommitted changes)')"
   echo "cpu:              $(lscpu | sed -n 's/^Model name: *//p') ($(nproc) threads)"
   echo "memory:           $(free -g | awk '/Mem:/ {print $2}') GiB"
   echo "os:               $(uname -sr)"

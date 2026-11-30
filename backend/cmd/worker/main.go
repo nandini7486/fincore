@@ -10,7 +10,7 @@
 //	DATABASE_URL=postgres://... go run ./cmd/worker
 //
 // Optional: WORKER_POLL_INTERVAL (default 1s), IDEMPOTENCY_CLEANUP_INTERVAL
-// (default 1m), DB_MAX_CONNS, METRICS_ADDR (default :9091, "off" disables).
+// (default 1m), RECONCILE_INTERVAL (default 5m, "off" disables), DB_MAX_CONNS, METRICS_ADDR (default :9091, "off" disables).
 package main
 
 import (
@@ -32,6 +32,7 @@ import (
 	"github.com/nandini7486/fincore/backend/internal/platform/config"
 	"github.com/nandini7486/fincore/backend/internal/platform/db"
 	"github.com/nandini7486/fincore/backend/internal/platform/metrics"
+	"github.com/nandini7486/fincore/backend/internal/reconcile"
 )
 
 func main() {
@@ -70,8 +71,10 @@ func run() error {
 	w := &outbox.Worker{DB: pool, Handlers: notifications.Handlers(), Observe: om.Observe}
 	slog.Info("worker started", "poll_interval", cfg.WorkerPollInterval, "cleanup_interval", cfg.CleanupInterval, "version", metrics.Version)
 
+	rm := metrics.NewReconcile(reg)
+
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		w.Run(ctx, cfg.WorkerPollInterval)
@@ -80,9 +83,46 @@ func run() error {
 		defer wg.Done()
 		cleanupLoop(ctx, pool, cfg.CleanupInterval)
 	}()
+	go func() {
+		defer wg.Done()
+		reconcileLoop(ctx, pool, cfg.ReconcileInterval, rm)
+	}()
 	wg.Wait()
 	slog.Info("worker stopped")
 	return nil
+}
+
+// reconcileLoop checks that the books balance every interval and exports the
+// result (fincore_reconcile_*), so an imbalance raises an alert. 0 disables.
+func reconcileLoop(ctx context.Context, pool *pgxpool.Pool, every time.Duration, m *metrics.Reconcile) {
+	if every <= 0 {
+		slog.Info("periodic reconciliation disabled")
+		return
+	}
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		start := time.Now()
+		rep, err := reconcile.Run(ctx, pool)
+		if ctx.Err() != nil {
+			return
+		}
+		m.Observe(rep.OK(), rep.AccountMismatchCount, rep.PaymentProblemCount, rep.LedgerSum, err, time.Since(start), time.Now())
+		switch {
+		case err != nil:
+			slog.Error("reconciliation failed to run", "err", err)
+		case !rep.OK():
+			slog.Error("RECONCILIATION FOUND PROBLEMS", "ledger_sum_minor", rep.LedgerSum,
+				"account_mismatches", rep.AccountMismatchCount, "payment_problems", rep.PaymentProblemCount)
+		default:
+			slog.Info("books balance", "accounts", rep.AccountsChecked, "payments", rep.PaymentsChecked, "took", time.Since(start))
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 func cleanupLoop(ctx context.Context, pool *pgxpool.Pool, every time.Duration) {
