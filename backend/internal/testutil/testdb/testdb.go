@@ -2,7 +2,8 @@
 // database, so packages can run in parallel without interfering.
 //
 // Tests are skipped unless FINCORE_TEST_DATABASE_URL points at a server
-// where the user may CREATE DATABASE (CI provides one).
+// where the user may CREATE DATABASE (CI provides one). With
+// FINCORE_REQUIRE_DB set (CI), a missing URL fails instead of skipping.
 package testdb
 
 import (
@@ -29,6 +30,9 @@ func NewEmpty(t testing.TB) string {
 	t.Helper()
 	admin := os.Getenv(EnvVar)
 	if admin == "" {
+		if os.Getenv("FINCORE_REQUIRE_DB") != "" { // CI: a lost variable must fail, not skip
+			t.Fatalf("%s not set and FINCORE_REQUIRE_DB is set", EnvVar)
+		}
 		t.Skipf("%s not set; skipping database tests", EnvVar)
 	}
 	ctx := context.Background()

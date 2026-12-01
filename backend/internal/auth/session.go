@@ -140,7 +140,16 @@ func Refresh(ctx context.Context, p Pool, s *Signer, refresh string) (Tokens, er
 	var outcome error
 	err := db.WithTx(ctx, p, func(tx pgx.Tx) error {
 		var userID, family string
+		// Lock the user row first, as RevokeAll does. Without it, a logout-all
+		// or password change that runs at the same moment misses the token
+		// inserted here, and the session survives it.
 		err := tx.QueryRow(ctx, `
+			SELECT u.id FROM refresh_tokens t JOIN users u ON u.id = t.user_id
+			WHERE t.token_hash = $1 FOR UPDATE OF u`, HashToken(refresh)).Scan(&userID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("lock user: %w", err)
+		}
+		err = tx.QueryRow(ctx, `
 			UPDATE refresh_tokens SET used_at = now()
 			WHERE token_hash = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > now()
 			RETURNING user_id, family_id`, HashToken(refresh)).Scan(&userID, &family)
@@ -185,17 +194,19 @@ func Refresh(ctx context.Context, p Pool, s *Signer, refresh string) (Tokens, er
 }
 
 // Logout revokes the session (family) the refresh token belongs to. It
-// reports whether a session was found, but callers answer the same either
-// way so logout is not an oracle for valid tokens.
-func Logout(ctx context.Context, q db.DBTX, refresh string) (userID string, found bool, err error) {
+// reports whether this call revoked anything (false for an unknown or
+// already revoked session, so repeating a logout writes no more audit rows),
+// but callers answer the same either way so logout is not an oracle.
+func Logout(ctx context.Context, q db.DBTX, refresh string) (userID string, revoked bool, err error) {
 	if !strings.HasPrefix(refresh, refreshPrefix) || len(refresh) > 100 {
 		return "", false, nil
 	}
 	err = q.QueryRow(ctx, `
-		WITH t AS (SELECT user_id, family_id FROM refresh_tokens WHERE token_hash = $1),
-		     r AS (UPDATE refresh_tokens SET revoked_at = now()
-		           WHERE family_id = (SELECT family_id FROM t) AND revoked_at IS NULL)
-		SELECT user_id FROM t`, HashToken(refresh)).Scan(&userID)
+		WITH r AS (UPDATE refresh_tokens SET revoked_at = now()
+		           WHERE family_id = (SELECT family_id FROM refresh_tokens WHERE token_hash = $1)
+		             AND revoked_at IS NULL
+		           RETURNING user_id)
+		SELECT user_id FROM r LIMIT 1`, HashToken(refresh)).Scan(&userID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}

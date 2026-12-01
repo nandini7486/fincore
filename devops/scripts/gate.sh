@@ -4,7 +4,7 @@
 #
 # Usage: FINCORE_TEST_DATABASE_URL=postgres://user:pass@host:port/db devops/scripts/gate.sh
 # The user must be allowed to CREATE DATABASE.
-set -u
+set -uo pipefail  # a failing command before "| tail" must fail its step
 : "${FINCORE_TEST_DATABASE_URL:?set FINCORE_TEST_DATABASE_URL}"
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT/backend"

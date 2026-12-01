@@ -3,6 +3,7 @@ package outbox_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -411,5 +412,40 @@ func TestRunPollsUntilCancelled(t *testing.T) {
 	case <-stopped:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run did not stop after cancellation")
+	}
+}
+
+// A handler error that PostgreSQL cannot store as text (invalid UTF-8 after
+// a byte cut, or a NUL byte) must still be recorded, or the event stays first
+// in the queue and blocks every event behind it.
+func TestUnstorableHandlerErrorDoesNotBlockTheQueue(t *testing.T) {
+	tdb := setup(t)
+	split := write(t, tdb, "x.split_rupee", 1)[0]
+	nul := write(t, tdb, "x.nul", 1)[0]
+	good := write(t, tdb, "x.after", 1)[0]
+	w := &outbox.Worker{
+		DB: tdb.App,
+		Handlers: map[string]outbox.Handler{
+			// 999 ASCII bytes then "₹" (3 bytes): a byte cut at 1000 splits it.
+			"x.split_rupee": func(context.Context, pgx.Tx, outbox.Event) error {
+				return errors.New(strings.Repeat("a", 999) + "₹ failed")
+			},
+			"x.nul":   func(context.Context, pgx.Tx, outbox.Event) error { return errors.New("bad\x00byte") },
+			"x.after": record(1),
+		},
+		Backoff: func(int) time.Duration { return time.Hour },
+	}
+	if _, err := w.Drain(context.Background()); err != nil {
+		t.Fatalf("drain: %v", err)
+	}
+	s := state(t, tdb, split)
+	if s.attempts != 1 || s.lastError == nil || *s.lastError != strings.Repeat("a", 999) {
+		t.Fatalf("split event: attempts=%d", s.attempts)
+	}
+	if s := state(t, tdb, nul); s.attempts != 1 || s.lastError == nil || *s.lastError != "bad�byte" {
+		t.Fatalf("NUL event: %+v", s)
+	}
+	if !state(t, tdb, good).processed {
+		t.Fatal("the event behind them was not delivered")
 	}
 }

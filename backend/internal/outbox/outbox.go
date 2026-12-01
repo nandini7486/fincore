@@ -22,7 +22,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -164,7 +166,7 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 			UPDATE outbox_events
 			SET attempts = $2, last_error = $3, next_attempt_at = now() + $4::interval
 			WHERE id = $1`,
-			e.ID, attempts, truncate(herr.Error(), 1000), fmt.Sprintf("%d milliseconds", delay.Milliseconds()))
+			e.ID, attempts, errorText(herr.Error(), 1000), fmt.Sprintf("%d milliseconds", delay.Milliseconds()))
 		return err
 	})
 	return found, err
@@ -227,9 +229,17 @@ func (w *Worker) logger() *slog.Logger {
 	return slog.Default()
 }
 
-func truncate(s string, n int) string {
+// errorText makes a handler error safe to store in a text column: valid
+// UTF-8, no NUL bytes, at most n bytes, cut on a character boundary.
+// PostgreSQL rejects anything else, and a rejected update would leave the
+// event first in the queue forever, blocking every event behind it.
+func errorText(s string, n int) string {
+	s = strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "\uFFFD")
 	if len(s) <= n {
 		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
 	}
 	return s[:n]
 }

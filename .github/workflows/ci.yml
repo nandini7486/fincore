@@ -5,9 +5,21 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Database tests fail instead of skipping if the database URL is ever lost.
+  FINCORE_REQUIRE_DB: "1"
+
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: backend
@@ -68,18 +80,12 @@ jobs:
           FINCORE_ADMIN_DATABASE_URL: ${{ env.FINCORE_TEST_DATABASE_URL }}
         run: devops/scripts/smoke.sh
 
-  compose:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Validate devops/docker-compose.yml
-        run: docker compose -f devops/docker-compose.yml config --quiet
-
   docker:
     # Builds the image and checks the full Compose stack as an operator
     # would: release-step migrations, least-privilege DB login, internal
     # metrics, healthchecks, graceful stop and restart.
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Compose deployment check
@@ -92,6 +98,7 @@ jobs:
     # files must be current; then the stack is started and real alerts are
     # driven end to end (worker down, books unbalanced) into Alertmanager.
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Monitoring lint
@@ -106,6 +113,7 @@ jobs:
     # PostgreSQL migrated by FinCore's own Go migrator, then the containers
     # end to end with the Go API (cross-service login and revocation).
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16-alpine

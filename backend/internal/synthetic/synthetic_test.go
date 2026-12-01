@@ -83,7 +83,7 @@ func TestDeterministic(t *testing.T) {
 // value and say so in the PR: every published seed's data changes.
 func TestGoldenDigest(t *testing.T) {
 	p := gen(t, synthetic.Config{Seed: 42, Users: 50, Days: 60, End: end, Anomalies: true})
-	const want = "498cd8557323a2fff668df4b12140368204a2352715af33a8621907c74e28d87"
+	const want = "ce4331dacc40f52f6ba694bb0c5d79637df873fe93becf1d3a3372026a683bcb"
 	if got := p.Digest(); got != want {
 		t.Fatalf("digest = %s, want %s", got, want)
 	}
@@ -337,8 +337,10 @@ func TestRealistic(t *testing.T) {
 	if transfers < 100*p.Config.Days/2 {
 		t.Errorf("only %d transfers", transfers)
 	}
-	if share := float64(daytime) / float64(transfers); share < 0.999 {
-		t.Errorf("%.4f of ordinary transfers in IST daytime, want all", share)
+	// Mostly daytime, but not all: some ordinary payments are made at night,
+	// so a detector cannot treat any night payment as an anomaly.
+	if share := float64(daytime) / float64(transfers); share < 0.96 || share > 0.995 {
+		t.Errorf("%.4f of ordinary transfers in IST daytime, want 96%%-99.5%%", share)
 	}
 	degrees := make([]int, 0, len(inDegree))
 	for _, d := range inDegree {
@@ -414,6 +416,22 @@ func TestLabelsAreTruthful(t *testing.T) {
 		}
 		if len(xs) < 15 || xs[len(xs)-1].CreatedAt.Sub(xs[0].CreatedAt) > 10*time.Minute || len(peers) < len(xs)/2 {
 			t.Errorf("burst: %d transfers over %s to %d peers", len(xs), xs[len(xs)-1].CreatedAt.Sub(xs[0].CreatedAt), len(peers))
+		}
+	}
+	// Labels that promise a new payee keep the promise: the sender had never
+	// paid that receiver successfully before.
+	for _, k := range []string{synthetic.KindLargeAmount, synthetic.KindBurst, synthetic.KindRapidDrain} {
+		for acc, xs := range group[k] {
+			for _, x := range xs {
+				if x.SenderID != acc {
+					continue // rapid_drain also labels the inbound transfers
+				}
+				for _, y := range p.Payments {
+					if y.CreatedAt.Before(x.CreatedAt) && y.SenderID == acc && y.ReceiverID == x.ReceiverID && y.Status == "SUCCESS" {
+						t.Fatalf("%s transfer %s goes to a payee already paid at %s", k, x.ID, y.CreatedAt)
+					}
+				}
+			}
 		}
 	}
 	for _, xs := range group[synthetic.KindOddHour] {

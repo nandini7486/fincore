@@ -10,6 +10,7 @@ revoke immediately). API tokens (fct_...) are not accepted here.
 import base64
 import binascii
 import hashlib
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,6 +20,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 ISSUER = "fincore"
 AUDIENCE = "fincore-api"
 LEEWAY_SECONDS = 30
+USER_ID = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+)  # as the Go API issues it
 
 
 class InvalidToken(Exception):
@@ -65,7 +69,7 @@ class Verifier:
         # bool is an int subclass in Python: reject true/false explicitly.
         if (
             not isinstance(sub, str)
-            or not sub
+            or not USER_ID.fullmatch(sub)
             or not isinstance(ver, int)
             or isinstance(ver, bool)
             or ver < 1

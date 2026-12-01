@@ -40,7 +40,7 @@ dependency for moving money."
 ## Tests
 
 - **Python** (97 tests, ruff, `mypy --strict`):
-  - 23 hostile tokens, the same list as the Go side
+  - the Go side's hostile tokens, plus subjects that are not user IDs
   - 12 writes refused, 9 base tables unreadable, the exact visible columns
   - the pool's own session settings, tested against a login whose defaults are the opposite
   - exact failure-analysis numbers on seeded data
@@ -50,7 +50,7 @@ dependency for moving money."
 - **Mutation checks: 18 of 18 caught.** Two first exposed weak tests:
   - the pool test was masked by the environment (the login and server defaults already matched);
   - a line reformatted by ruff stopped one mutation from applying.
-- **`ai-check.sh`** (26 checks):
+- **`ai-check.sh`:**
   - non-root, healthy, only the public key in its environment
   - the database login cannot write, even with read-only off
   - a Go-issued token is accepted, and Go's logout-all revokes it here

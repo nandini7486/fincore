@@ -7,6 +7,7 @@ the test (seed 42, 120 users, 60 days), with margins below what it measured.
 """
 
 import itertools
+import threading
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -16,6 +17,7 @@ from fastapi.testclient import TestClient
 from prometheus_client import CollectorRegistry
 
 from fincore_ai import anomaly as A
+from fincore_ai import app as app_module
 from fincore_ai.app import create_app
 from fincore_ai.auth import Verifier
 from fincore_ai.db import make_pool
@@ -104,6 +106,11 @@ def test_night_unusual() -> None:
     # Nor is a sender without history.
     r = pay("c", "friend", 1000, night)
     assert feats([r])[r.id]["night_unusual"] == 0.0
+    # Several payments in the same unusual night are all unusual: the first
+    # one does not make the sender a night payer.
+    same_night = [pay("a", f"x{i}", 1000, night + timedelta(minutes=20 * i)) for i in range(5)]
+    f = feats([*h, *same_night])
+    assert [f[x.id]["night_unusual"] for x in same_night] == [1.0] * 5
     # 05:00 IST is no longer night.
     s = pay("a", "friend", 1000, T0.replace(hour=23, minute=30))
     assert feats([*h, s])[s.id]["night_unusual"] == 0.0
@@ -228,7 +235,7 @@ def get(api: TestClient, token: str, **params: Any) -> Any:
 
 
 def test_quality_against_ground_truth(api: TestClient, history: dict[str, Any], mint: Any) -> None:
-    """Measured 0.73 precision at k and every incident found; asserted with margin."""
+    """Measured 0.70 precision at k, 0.76 AP and 10/10 incidents (ADR 0013)."""
     labels = {lab["payment_id"]: lab["kind"] for lab in history["labels"]["labels"]}
     r = get(api, mint(history["admin"]), limit=500, **FULL)
     assert r.status_code == 200, r.text
@@ -363,3 +370,39 @@ def test_window_edges_on_payment_timestamps(api: TestClient, history: dict[str, 
     assert r.json()["scored"] == len(want) and got == want
     assert any(p.at == start for p in rows if p.id in got)
     assert all(p.id not in got for p in rows if p.at == end)
+
+
+def test_one_ranking_at_a_time_and_no_connection_held_while_scoring(
+    history: dict[str, Any], keys: dict[str, Any], mint: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Scoring is CPU and memory heavy: a second ranking gets 503 BUSY instead
+    of queueing, and the database connection is back in the pool while scoring
+    runs, so the other endpoints are unaffected."""
+    started, release = threading.Event(), threading.Event()
+    real = app_module.anomalies
+
+    def slow(*args: Any) -> Any:
+        started.set()
+        release.wait(10)
+        return real(*args)
+
+    monkeypatch.setattr(app_module, "anomalies", slow)
+    pool = make_pool(history["ai"])
+    app = create_app(pool, Verifier(keys["public_b64"]), CollectorRegistry())
+    token = mint(history["admin"])
+    with TestClient(app) as c:
+        first: list[Any] = []
+        t = threading.Thread(target=lambda: first.append(get(c, token, **FULL)))
+        t.start()
+        try:
+            assert started.wait(10)
+            stats = pool.get_stats()
+            assert stats.get("pool_size", 0) == stats.get("pool_available", 0), stats  # nothing checked out
+            busy = get(c, token, **FULL)
+            assert busy.status_code == 503 and busy.json()["error"]["code"] == "BUSY"
+            assert c.get("/readyz").status_code == 200
+        finally:
+            release.set()
+            t.join(30)
+        assert first[0].status_code == 200
+        assert get(c, token, limit=1, **FULL).status_code == 200  # the lock was released

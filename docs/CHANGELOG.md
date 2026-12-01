@@ -1,0 +1,184 @@
+# Changelog
+
+Newest first. Releases: [GitHub releases](https://github.com/nandini7486/fincore/releases).
+Check counts below are as of each phase; they are history, not current totals.
+
+- **Phase 10b: review fixes.** Four independent reviews; each flaw was
+  proven by a failing test before it was fixed.
+  - **Auth:**
+    - A refresh racing logout-all or a password change could keep a session alive.
+    - Repeated logouts wrote unbounded audit rows.
+    - IPv6 clients got a failure bucket per address instead of per /64.
+  - **Money path:**
+    - One handler error with a split multi-byte character or a NUL byte blocked
+      the whole outbox queue.
+    - Upper-case account IDs were refused.
+    - The ₹1 crore limit was enforced only at the HTTP layer; it is now also in
+      `payments` and a database `CHECK`.
+  - **Database:**
+    - `fincore_app` can now update only the columns the code updates (migration 13).
+    - Reconciliation checks that success events match successful payments.
+  - **AI:**
+    - The odd-hour feature hid every night payment after the first.
+    - Burst labels sometimes named a known payee as new.
+    - The generator never produced ordinary night payments, which flattered the
+      model; the honest precision is about 0.70, not 0.75.
+    - The anomaly endpoint now runs one ranking at a time and holds no
+      connection while scoring.
+    - Token subjects must be user IDs.
+  - **CI:**
+    - Database tests fail instead of skipping if the URL is lost.
+    - `gate.sh` could pass with failing Python tests.
+    - Log checks passed vacuously on missing logs.
+- **Phase 10: anomaly detection.** An Isolation Forest ranking with rule-based
+  reasons, scored against ground truth
+  ([ADR 0013](decisions/0013-anomaly-detection.md)).
+- **Phase 9b: synthetic history and account profiles.** A seeded generator
+  (`fincorectl seed synthetic`) and `GET /v1/analytics/accounts/{id}`
+  ([ADR 0012](decisions/0012-synthetic-payment-history.md)).
+- **Phase 9a — read-only AI service:** `ai-service/` (Python 3.13, FastAPI,
+  uv): failure analysis; tokens verified with the public key only, with
+  immediate revocation across services; migration 12 gives `fincore_ai` SELECT
+  on three minimal views and nothing else; image, `ai` Compose profile,
+  Prometheus DNS discovery, `FinCoreAIServiceDown`; 97 Python tests,
+  `ai-check.sh` (26 checks) in CI and the gate
+  ([ADR 0011](decisions/0011-ai-service-read-only.md)).
+
+- **Phase 8b — SLOs:** availability (99.9% not 5xx) and latency (99% within
+  100 ms) SLOs generated from one definition, with multi-window multi-burn-rate
+  alerts (page and ticket, every burn pair tested in isolation), an SLO
+  dashboard, and `loadtest.sh MONITORING=1`, which checks Prometheus against k6
+  (exact request count, p99, no false alarms). Fixed: **4 checks that could not
+  fail** (`! … | grep -q` under `pipefail`), including compose-check's
+  "no token in logs" since 6a; Grafana **downloaded plugins from the internet** at
+  startup despite "nothing leaves the machine"; the gate now names a missing
+  test database instead of failing 100+ tests
+  ([ADR 0010](decisions/0010-slos-and-burn-rate-alerts.md)). Phase 8 complete.
+
+- **Phase 8a — monitoring and alerts:** Prometheus v3.16.0, Alertmanager
+  v0.35.1 and Grafana 13.3.2 under a `monitoring` Compose profile; the worker
+  reconciles every 5 min and exports the result; 13 alerts with promtool unit
+  tests (generated, coverage- and runbook-checked) and inhibition; a generated
+  23-panel dashboard; `RUNBOOK.md`; `monitoring-lint.sh` and
+  `monitoring-check.sh` (real alerts driven end to end) in CI and the gate.
+  Load-test results no longer overwrite earlier runs
+  ([ADR 0009](decisions/0009-monitoring-and-alerting.md)).
+
+- **Phase 7c — login abuse protection:** per-account throttling (reserve and
+  refund, exact under concurrency, no success signal while throttled, no
+  existence oracle); `POST /api/v1/me/password` with a concurrent-change
+  guard; NIST-style policy with NFKC normalization, blocklist, patterns and
+  user context. Fixed: NUL in the login email returned `500`, and **NUL in a
+  request let it escape the audit log** (since Phase 2). Smoke 56 checks,
+  compose-check 50 ([ADR 0008](decisions/0008-login-abuse-protection.md)).
+  Phase 7 complete.
+
+- **Phase 7b — password login + JWT:** migration 11 (`password_hash`,
+  `auth_version`, `refresh_tokens`); argon2id with bounded concurrency and
+  tamper-proof parsing; Ed25519 JWT access tokens (algorithm pinned twice);
+  rotating single-use refresh tokens where reuse ends every session;
+  immediate revocation through `auth_version`; login/refresh/logout/logout-all;
+  `fincorectl user set-password` (stdin) and `jwt-key generate`; worker cleans
+  up old refresh tokens. Smoke 50 checks, compose-check 48
+  ([ADR 0007](decisions/0007-password-login-and-jwt.md)).
+
+- **Phase 7a — rate limiting:** bounded in-memory token buckets for auth
+  failures per IP (refused unaudited beyond the limit, closing the V1
+  audit-log limitation), requests per user and money writes per user; `429` +
+  `Retry-After`; `fincore_rate_limited_total`; `RATE_LIMIT_*` settings;
+  `compose-check.sh` 44 checks ([ADR 0006](decisions/0006-rate-limiting.md)).
+
+- **Adversarial hardening (before V1.0.0):** 160+ new hostile-input and
+  failure tests. Fixed: JSON request smuggling (a duplicate `"amount"` key
+  charged ₹900 instead of ₹1; case-variant keys and trailing `}`/`]` were
+  accepted); concurrent `migrate up` raced and failed (now holds a PostgreSQL
+  advisory lock); an unreachable database returned `500` (now `503
+  DATABASE_UNAVAILABLE` + `Retry-After`); repeated query parameters were
+  silently resolved. `compose-check.sh` now stops and restarts PostgreSQL
+  under the running stack (40 checks). Documented limitation: unauthenticated
+  requests each write one audit row until rate limiting (Phase 7).
+
+- **V1.0.0 / Phase 6b — load test and release:** k6 load test
+  (`devops/scripts/loadtest.{sh,js}`: steady, ramp, hot-account profiles)
+  against the Compose stack, sampling pool, lock, wait-event and outbox
+  metrics; the [performance baseline](performance/README.md) with raw
+  results; a p99 regression guard derived from it; `devops/scripts/gate.sh`
+  (the phase gate, now in the repo). Fixed: the Docker build failed when
+  Compose was run from `backend/` (Dockerfile outside the build context); the
+  context is now the repo root. **V1 complete.**
+
+- **Phase 6a — Docker image and metrics:** multi-stage Dockerfile (one
+  distroless, non-root image with all four binaries; about 70 MB); full Compose
+  stack with migrations as a release step and a least-privilege database
+  login for the API and worker; Prometheus `/metrics` on an internal port
+  (HTTP by route pattern, pool stats, outbox backlog and lag, build info);
+  `devops/scripts/compose-check.sh` (30 checks) in CI. `scripts/` moved to
+  `devops/scripts/` to match the blueprint layout.
+
+- **Phase 5b — notifications API:** `GET /api/v1/notifications` (caller's own,
+  newest first, keyset pagination, `payment_id`); shared `platform/cursor`
+  and `pageParams`; migration 10 adds `(user_id, created_at DESC, id DESC)`
+  (0.25 ms per page on 200k notifications); the smoke test now runs the
+  worker and checks notifications over HTTP (35 checks). Phase 5 complete.
+- **Phase 5a — outbox and worker:** successful payments write
+  `payment.succeeded` / `topup.succeeded` in the same transaction;
+  `cmd/worker` delivers them (`SKIP LOCKED`, savepoint per handler, retries
+  with backoff, panic-safe) to an idempotent notifications consumer, and
+  deletes expired idempotency keys in batches; `money.FormatINR`
+  ([ADR 0004](decisions/0004-transactional-outbox-and-worker.md)).
+- **Phase 4b — process failures:** tests that build and run the real API
+  binary: `kill -9` mid-payment (rolled back; after restart the same key
+  charges once) and `SIGTERM` mid-payment (new connections refused, the
+  in-flight payment commits, exit 0). Phase 4 complete.
+- **Phase 4a — failure injection:** tests that break audit and ledger writes,
+  kill the database connection and disconnect the client mid-payment, each
+  proving nothing partial survives and the retry charges once; client
+  disconnects logged as `499` warnings instead of `500` errors; migration 9
+  refuses rollback once money has moved; `devops/scripts/smoke.sh` end-to-end gate
+  in CI; `docs/TESTING.md`.
+- **Phase 3b — reconciliation and stress:** `internal/reconcile` and
+  `fincorectl reconcile [-json]` (snapshot isolation, audited, exit codes);
+  payment tests now use the real reconciler; five corruption scenarios
+  tested; HTTP stress test with random concurrent payments, concurrent
+  top-ups and double-sent requests ends with balanced books and balances
+  matching an independent model. Phase 3 complete.
+- **Phase 3a — idempotency:** required `Idempotency-Key` on payments and
+  top-ups; claim inside the payment transaction, replay of `201`/`422`,
+  `409` on reuse, per-user scope, 24-hour expiry; `idempotency.conflict`
+  audited ([ADR 0003](decisions/0003-idempotency-claim-inside-the-transaction.md)).
+  A deterministic in-flight duplicate test catches a naive check-then-insert
+  10/10 times.
+- **Phase 2d — reading payments:** `GET /api/v1/payments/{id}` (sender or
+  receiver owner) and `GET /api/v1/accounts/{id}/payments` with keyset
+  pagination and an opaque cursor ([ADR 0002](decisions/0002-keyset-pagination-for-history.md));
+  `failure_reason` in payment responses; shared `ids.IsUUID`,
+  `ownedAccount` and `auditDenied` helpers. Tests cover gaps, duplicates,
+  timestamp ties and payments arriving mid-scroll. Phase 2 complete.
+- **Phase 2c — money movement:** strict `money.Parse` (fuzz-tested round trip),
+  `POST /api/v1/payments` and admin `POST /api/v1/accounts/{id}/topups`;
+  ordered row locks, rules checked under lock, double-entry ledger, `FAILED`
+  payments for rule failures (`422`), `lock_timeout`/`statement_timeout` as
+  `503`, validation failures audited. Tests check ledger invariants after
+  every scenario, concurrency (no overdraft, no deadlock) and lock timeouts.
+- **Phase 2b — accounts:** `POST /api/v1/accounts` and owner-only
+  `GET /api/v1/accounts/{account_id}`; `account.create` audited in the same
+  transaction; uniform `404` plus `authz.denied` audit for other users'
+  accounts ([ADR 0001](decisions/0001-not-found-for-inaccessible-accounts.md));
+  `money.Format` for decimal-string balances. README: problems FinCore
+  tackles and the V2 AI plan.
+- **Repo layout:** split into `backend/`, `frontend/` and `devops/`;
+  `docker-compose.yml` and `.env.example` moved to `devops/`; CI and docs updated.
+- **Phase 2a — API foundation:** config, pgx pool and `WithTx`, chi router,
+  request IDs, JSON error envelope, access logging, panic recovery, `/readyz`,
+  bearer-token auth with audited failures, `RequireRole`, audit writer,
+  `fincorectl user create`, `GET /api/v1/me`. Tests use per-package
+  throwaway databases and the `fincore_app` role.
+- **Spec — notifications:** outbox → worker → in-app notifications in V1;
+  SSE, webhooks, optional Mailpit email in V2 (blueprint §8.6, decision #11).
+- **Phase 1 — migrations:** 9 goose migrations, `cmd/migrate` CLI, schema
+  tests for constraints, append-only triggers and role grants; CI now runs
+  against a PostgreSQL service.
+- **Phase 1 — schema design:** ER diagram and constraints agreed
+  ([PR #1](https://github.com/nandini7486/fincore/pull/1)); account history
+  served from two `payments` indexes.
+- **Phase 0:** repository, Go module, `/healthz`, Docker Compose PostgreSQL, CI.

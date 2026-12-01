@@ -3,6 +3,7 @@ package payments_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/nandini7486/fincore/backend/internal/accounts"
 	"github.com/nandini7486/fincore/backend/internal/auth"
+	"github.com/nandini7486/fincore/backend/internal/money"
 	"github.com/nandini7486/fincore/backend/internal/payments"
 	"github.com/nandini7486/fincore/backend/internal/platform/db"
 	"github.com/nandini7486/fincore/backend/internal/reconcile"
@@ -373,5 +375,44 @@ func TestLockTimeoutReturnsBusy(t *testing.T) {
 	}
 	if got := f.balance(aliceAcct); got != 1000 {
 		t.Fatalf("alice = %d, want 1000", got)
+	}
+}
+
+// Account IDs are UUIDs, and the API accepts them in either case. The owner's
+// own account in upper case is still theirs.
+func TestAccountIDsAreCaseInsensitive(t *testing.T) {
+	f := setup(t)
+	alice := f.user("alice@example.com", auth.RoleUser)
+	bob := f.user("bob@example.com", auth.RoleUser)
+	aliceAcct, bobAcct := f.account(alice), f.account(bob)
+	f.topUp(strings.ToUpper(aliceAcct), 10000)
+	p, err := f.transfer(alice, strings.ToUpper(aliceAcct), strings.ToUpper(bobAcct), 2500)
+	if err != nil || p.Status != "SUCCESS" || p.SenderID != aliceAcct || p.ReceiverID != bobAcct {
+		t.Fatalf("upper-case transfer = %+v, %v", p, err)
+	}
+	if _, err := f.run(payments.CreateTopUp, payments.Request{
+		ReceiverID: strings.ToUpper(f.treasury), Amount: 100, Currency: "INR", InitiatedBy: f.admin}); !errors.Is(err, payments.ErrReceiverNotFound) {
+		t.Fatalf("top-up of the treasury in upper case = %v, want ErrReceiverNotFound", err)
+	}
+}
+
+// The amount limit holds for every caller of the package, not only the API.
+func TestAmountOutsideLimitsIsRefusedAndWritesNothing(t *testing.T) {
+	f := setup(t)
+	alice := f.user("alice@example.com", auth.RoleUser)
+	bob := f.user("bob@example.com", auth.RoleUser)
+	aliceAcct, bobAcct := f.account(alice), f.account(bob)
+	f.topUp(aliceAcct, money.MaxAmount) // the maximum itself is allowed
+	for _, amount := range []int64{0, -1, money.MaxAmount + 1, 1 << 62} {
+		if _, err := f.run(payments.CreateTopUp, payments.Request{
+			ReceiverID: aliceAcct, Amount: amount, Currency: "INR", InitiatedBy: f.admin}); !errors.Is(err, money.ErrInvalidAmount) {
+			t.Errorf("top-up of %d = %v, want ErrInvalidAmount", amount, err)
+		}
+		if _, err := f.transfer(alice, aliceAcct, bobAcct, amount); !errors.Is(err, money.ErrInvalidAmount) {
+			t.Errorf("transfer of %d = %v, want ErrInvalidAmount", amount, err)
+		}
+	}
+	if n := f.count(`SELECT count(*) FROM payments`); n != 1 {
+		t.Fatalf("payments = %d, want only the valid top-up", n)
 	}
 }

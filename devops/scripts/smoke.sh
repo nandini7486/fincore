@@ -221,6 +221,8 @@ echo "== reconciliation"
 if "$WORK/fincorectl" reconcile >"$WORK/reconcile.txt"; then pass "fincorectl reconcile: books balance"; else fail "fincorectl reconcile: $(cat "$WORK/reconcile.txt")"; fi
 
 echo "== hygiene"
+# A missing log would make the greps below pass vacuously: check it first.
+if [ -s "$WORK/api.log" ] && [ -s "$WORK/worker.log" ]; then pass "server and worker logs captured"; else fail "server or worker log missing or empty"; fi
 if grep -q 'fct_' "$WORK/api.log" "$WORK/worker.log"; then fail "a token appeared in a server log"; else pass "no tokens in server or worker logs"; fi
 if grep -qE 'fcr_|eyJ|'"$ALICE_PW|$NEW_PW" "$WORK/api.log" "$WORK/worker.log"; then fail "a refresh token, access token or password appeared in a server log"; else pass "no refresh tokens, access tokens or passwords in logs"; fi
 

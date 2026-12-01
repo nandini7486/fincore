@@ -24,7 +24,7 @@ path does. It must also never mix with real customers' money.
 3. **Behaviour:**
    - Users have personas: regular, salaried (monthly top-ups), merchant (popular receiver) and dormant.
    - Users join over time and pay their contacts more than strangers.
-   - Activity follows the IST daytime with a weekly rhythm.
+   - Activity follows the IST daytime with a weekly rhythm; 2% of ordinary payments happen at night, so night alone is not an anomaly.
    - Amounts are log-normal, mostly whole rupees, and capped at `money.MaxAmount`.
    - Some transfers send exactly the whole balance, so the funds rule's boundary is always exercised.
    - A few accounts are frozen mid-history.
@@ -33,7 +33,7 @@ path does. It must also never mix with real customers' money.
    - Failures therefore arise rather than being sprinkled in.
 5. **Anomalies with ground truth** (`-labels FILE`, never in the database):
    - `large_amount`, `burst`, `rapid_drain`, `odd_hour` (01:00–04:00 IST) and `failure_storm`.
-   - Each labelled payment provably has its property (tested).
+   - Each labelled payment provably has its property (tested). "New payee" means never paid successfully before, not merely outside the sender's capped contact list.
 6. **Loading (`Write`):**
    - Only into an **empty** database (no users, user accounts or payments), under an advisory lock.
    - In **one transaction**, as the API's least-privilege login (it needs only INSERT and UPDATE), bulk-loaded with COPY.
@@ -49,7 +49,7 @@ path does. It must also never mix with real customers' money.
      - the exact median, p95 and max (`percentile_disc`, real payment amounts)
      - the number of counterparties
    - Overall:
-     - new counterparties (never seen before the window)
+     - new counterparties (never paid successfully, in either direction, before the window)
      - active days, first and last payment, net flow
      - sends by UTC hour
    - These are the features Phase 10 starts from. IDs must be canonical lowercase UUIDs: one spelling per account.
@@ -100,5 +100,12 @@ path does. It must also never mix with real customers' money.
 
 ## Found while building it
 
-The rule oracle caught a generator bug on its first run: an occasional top-up
-could be dated earlier in the day than the account it funded.
+- The rule oracle caught a generator bug on its first run: an occasional top-up
+  could be dated earlier in the day than the account it funded.
+- **Review (Phase 10b):**
+  - Up to 22 burst payments per seed went to a payee the sender had already
+    paid, because "new" was checked against the capped contact list. Fixed and
+    tested.
+  - No ordinary payment ever happened at night, which made the odd-hour labels
+    trivially separable.
+  - Both changes moved the golden digest.

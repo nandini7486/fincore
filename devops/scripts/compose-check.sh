@@ -169,7 +169,10 @@ done
 check "worker recovered and delivered the new notification" '[ "$(jq ".notifications | length" <<<"$BODY")" = 2 ]'
 check "books still balance after the outage" 'dc run --rm -T fincorectl reconcile >/dev/null 2>&1'
 
-check "no bearer token in api or worker logs" '! grep -q "fct_" <<<"$(dc logs --no-color api worker 2>&1)"'
+LOGS=$(dc logs --no-color api worker 2>&1)
+# Empty or unreadable logs would make the token check pass vacuously.
+check "api and worker logs readable" 'grep -q "\"level\":\"INFO\"" <<<"$LOGS"'
+check "no bearer token in api or worker logs" '! grep -q "fct_" <<<"$LOGS"'
 
 echo
 echo "compose-check: $PASS passed, $FAIL failed"

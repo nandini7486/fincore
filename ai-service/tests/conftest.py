@@ -48,6 +48,8 @@ def with_db(url: str, db: str, user: str | None = None, password: str | None = N
 @pytest.fixture(scope="session")
 def database() -> Iterator[dict[str, str]]:
     if not ADMIN_URL:
+        if os.environ.get("FINCORE_REQUIRE_DB"):  # CI: a lost variable must fail, not skip
+            pytest.fail("FINCORE_TEST_DATABASE_URL not set and FINCORE_REQUIRE_DB is set")
         pytest.skip("FINCORE_TEST_DATABASE_URL not set")
     name = "fincore_ai_test_" + secrets.token_hex(4)
     login, password = "fincore_ai_t_" + secrets.token_hex(4), secrets.token_urlsafe(16)

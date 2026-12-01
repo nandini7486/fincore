@@ -3,7 +3,7 @@
 > **Document type:** Product and engineering specification\
 > **Project:** FinCore\
 > **Version:** 0.2 --- Reviewed design\
-> **Status:** Foundational decisions confirmed (see §16); ready for Phase 0\
+> **Status:** Historical: the plan written before Phase 0. The code, the ADRs and the README are current; where they differ from this, they win.\
 > **Primary goal:** Learn and demonstrate end-to-end backend engineering
 > by building a reliable, free-first payment-processing platform with an
 > applied AI intelligence service.

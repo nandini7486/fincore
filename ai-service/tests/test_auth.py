@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import time
+import uuid
 from typing import Any
 
 import jwt
@@ -19,12 +20,15 @@ def seg(v: Any) -> str:
     return base64.urlsafe_b64encode(json.dumps(v).encode()).rstrip(b"=").decode()
 
 
+UID = "11111111-2222-4333-8444-555555555555"
+
+
 def good_claims(**over: Any) -> dict[str, Any]:
     now = int(time.time())
     c: dict[str, Any] = {
         "iss": "fincore",
         "aud": ["fincore-api"],
-        "sub": "user-1",
+        "sub": "11111111-2222-4333-8444-555555555555",
         "ver": 1,
         "iat": now,
         "nbf": now,
@@ -40,16 +44,16 @@ def good_claims(**over: Any) -> dict[str, Any]:
 
 
 def test_valid_token(keys: dict[str, Any], mint: Any) -> None:
-    claims = Verifier(keys["public_b64"]).verify(mint("user-1", ver=3))
-    assert (claims.user_id, claims.version) == ("user-1", 3)
+    claims = Verifier(keys["public_b64"]).verify(mint("11111111-2222-4333-8444-555555555555", ver=3))
+    assert (claims.user_id, claims.version) == ("11111111-2222-4333-8444-555555555555", 3)
 
 
 def test_leeway(keys: dict[str, Any], mint: Any) -> None:
     v = Verifier(keys["public_b64"])
     now = int(time.time())
-    v.verify(mint("u", exp=now - 20, iat=now - 900, nbf=now - 900))  # 20 s past expiry: inside 30 s leeway
+    v.verify(mint(UID, exp=now - 20, iat=now - 900, nbf=now - 900))  # 20 s past expiry: inside 30 s leeway
     with pytest.raises(InvalidToken):
-        v.verify(mint("u", exp=now - 40, iat=now - 900, nbf=now - 900))
+        v.verify(mint(UID, exp=now - 40, iat=now - 900, nbf=now - 900))
 
 
 def hostile(keys: dict[str, Any]) -> dict[str, str]:
@@ -86,6 +90,8 @@ def hostile(keys: dict[str, Any]) -> dict[str, str]:
         "issued in the future": enc(good_claims(iat=int(time.time()) + 3600)),
         "no subject": enc(good_claims(sub=None)),
         "empty subject": enc(good_claims(sub="")),
+        "subject not a user ID": enc(good_claims(sub="admin")),
+        "subject in upper case": enc(good_claims(sub=str(uuid.uuid4()).upper())),
         "version zero": enc(good_claims(ver=0)),
         "version as string": enc(good_claims(ver="1")),
         "version as boolean": enc(good_claims(ver=True)),
@@ -113,6 +119,8 @@ HOSTILE_NAMES = [
     "issued in the future",
     "no subject",
     "empty subject",
+    "subject not a user ID",
+    "subject in upper case",
     "version zero",
     "version as string",
     "version as boolean",

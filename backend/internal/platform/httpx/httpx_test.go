@@ -69,3 +69,21 @@ func contains(s, sub string) bool {
 	}
 	return false
 }
+
+func TestClientKey(t *testing.T) {
+	cases := map[string]string{
+		"203.0.113.7:5000":                       "203.0.113.7",
+		"[2001:db8:1:2::1]:443":                  "2001:db8:1:2::/64",
+		"[2001:db8:1:2:ffff:ffff:ffff:ffff]:443": "2001:db8:1:2::/64", // same /64, same bucket
+		"[2001:db8:1:3::1]:443":                  "2001:db8:1:3::/64",
+		"[::ffff:203.0.113.7]:5000":              "203.0.113.7", // IPv4-mapped
+		"not-an-address":                         "",
+	}
+	for remote, want := range cases {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = remote
+		if got := httpx.ClientKey(r); got != want {
+			t.Errorf("ClientKey(%q) = %q, want %q", remote, got, want)
+		}
+	}
+}

@@ -88,8 +88,10 @@ def oracle(h: dict[str, Any], account: str, start: datetime, end: datetime) -> d
         }
 
     peers = {r.receiver for r in sent} | {r.sender for r in received}
-    before = {r.receiver for r in rows if r.sender == account and r.at < start} | {
-        r.sender for r in rows if r.receiver == account and r.at < start
+    # "New" means never paid each other successfully: a failed attempt is not a payment.
+    paid = [r for r in rows if r.status == "SUCCESS" and r.at < start]
+    before = {r.receiver for r in paid if r.sender == account} | {
+        r.sender for r in paid if r.receiver == account
     }
     both = sent + received
     hours = [0] * 24

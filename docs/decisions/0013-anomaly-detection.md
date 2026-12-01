@@ -1,102 +1,98 @@
 # 0013: Anomaly detection with an Isolation Forest, explained by rules
 
-- **Status:** Accepted
+- **Status:** Accepted (revised after the Phase 10 review)
 - **Date:** 2026-12-01
 - **Phase:** 10
 
 ## Context
 
-Phase 10 is FinCore's first ML capability (Blueprint §9: "flag unusual
-transaction patterns, e.g. Isolation Forest"). The output is **advisory**:
-it ranks transfers for a person to review and never approves, blocks or
-reverses anything. Real fraud labels do not exist, so the model must be
-unsupervised. It is evaluated against the ground-truth labels of the Phase 9b
-synthetic history (ADR 0012).
+Phase 10 is FinCore's first ML capability (Blueprint §9). The output is
+**advisory**: it ranks transfers for a person to review and never approves,
+blocks or reverses anything. There are no real fraud labels, so the model is
+unsupervised. It is evaluated against the labels of the synthetic history
+(ADR 0012).
 
 ## Decision
 
 1. **`GET /v1/analytics/anomalies?from=&to=&limit=`** (AI service, admin only).
-   - It returns transfers in `[from, to)` ranked by anomaly score.
-   - Each comes with the features behind the score and the reasons in words.
-   - Default window 7 days, at most 92; `limit` 1–500 (ASCII digits only).
-2. **Features are computed from history *before* each payment** (no
-   look-ahead), from a 30-day lookback plus the window:
-   - amount against the sender's median (after 5 earlier transfers)
-   - a large amount to a never-paid payee
+   - It returns transfers in `[from, to)`, ranked, with features and reasons in words.
+   - The default window is 7 days and the maximum 92. `limit` is 1–500.
+2. **Features come from history before each payment** (a 30-day lookback before `from`):
+   - the amount against the sender's median
+   - a large amount to a payee never paid successfully
    - transfers, failed attempts and new payees in the last 10 minutes
-   - a night payment (00:00–05:00 IST) by a sender who rarely pays at night
+   - a night payment (00:00–05:00 IST) by a sender who rarely paid at night on *earlier* days
    - successful transfers received in the last 3 hours
-3. **Model:** scikit-learn `IsolationForest`, 200 trees, **4096 rows per tree**, `random_state=0`.
-   - It is fitted on the window being scored, and the result is deterministic.
-   - Counts enter as `log(1 + n)`.
-4. **Explanations are deterministic rules** over the same features, such as
-   "12 transfers by the sender within 10 minutes" or "amount 32000.00 is 32x
-   the sender's median (1000.00)". The model ranks; the reasons are checkable facts.
-5. **Bounded:** a window whose rows exceed a cap (500,000 by default) is
-   refused with `400`, never silently truncated (a truncated window would be scored wrongly).
-6. **Audit:** as in ADR 0011, recording AI output *shown to a user* is the
-   job of the component that shows it (the Phase 11 dashboard).
+3. **Model:** scikit-learn `IsolationForest`.
+   - 200 trees, 4096 rows per tree, `random_state=0`, and counts enter as `log(1 + n)`.
+   - It is fitted per request on the window, so scores rank within a request; they are not stored verdicts.
+4. **Reasons are deterministic rules** over the same features, such as "12
+   transfers by the sender within 10 minutes". The model ranks; the reasons are checkable facts.
+5. **Bounded:**
+   - A window with more than 100,000 rows (lookback included) is refused with
+     `400`, never silently truncated.
+   - Only one ranking runs at a time; a second gets `503 BUSY`.
+   - The database connection goes back to the pool before scoring starts.
+6. **Audit:** recording AI output shown to a user is the dashboard's job (ADR 0011).
 
-## What the measurements decided
+## Why a forest and not plain rules
 
-Measured on seed 42 (200 users, 120 days, 176 labels). P@k is the precision
-of the top *k* = number of labels. An incident is one (kind, account) and
-counts as found if any of its payments is in the top *k*.
+The review asked whether ranking by the rules alone would be simpler and
+just as good. Measured on four generated histories (P@k uses *k* = number of
+labels; an incident is one kind on one account, found if any of its payments
+is in the top *k*):
 
-| Variant | P@k | Incidents found |
-|---|---|---|
-| 8 features, default 256 rows per tree | 0.64 | 13/20 (odd hour 0/4, large amount 1/4) |
-| Without the noisy `drain_ratio`, log counts | 0.73 | 13/20 |
-| …and 4096 rows per tree | 0.80 | 16/20 (odd hour 4/4, large amount 0/4) |
-| …and `large_to_new` (final) | 0.74–0.77 over 5 forest seeds | 17/20 (large amount 1/4) |
+| History (seed, users, days) | Forest P@k / AP | Rules P@k / AP | Incidents: forest / rules |
+|---|---|---|---|
+| 42, 120, 60 (test fixture) | 0.70 / 0.76 | 0.73 / 0.78 | 10/10 / 8/10 |
+| 42, 200, 120 | 0.73 / 0.74 | 0.68 / 0.62 | 15/20 / 17/20 |
+| 7, 300, 90 | 0.67 / 0.74 | 0.66 / 0.64 | 26/30 / 25/30 |
+| 1234, 120, 60 | 0.67 / 0.67 | 0.64 / 0.64 | 9/10 / 8/10 |
 
-- **Why 4096 rows per tree.** With 256, most trees never see a night
-  payment, so they cannot split on that feature, and odd-hour anomalies were
-  never found (0/4).
-- **Why `drain_ratio` is not a model input.** Alone it is noise: it hit its
-  cap for many ordinary payments. It stays as an explanation.
-- **Generalisation** (final model, data not used while choosing it):
+The two are close.
+- **The rules miss a whole kind:** a single night payment fires one rule and
+  ranks below bigger multi-rule payments, so odd-hour incidents are almost never found.
+- **The forest weighs combinations** without hand-tuned weights.
 
-  | Data | P@k | Incidents |
-  |---|---|---|
-  | seed 7, 300 users, 90 days | 0.77 | 29/30 |
-  | seed 1234, 120 users, 60 days | 0.72 | 10/10 |
-  | seed 42, 120 users, 60 days (the test fixture) | 0.73 | 10/10 |
+The forest stays, at the cost of a bigger image (about 500 MB with NumPy, SciPy
+and scikit-learn). If that cost matters more than odd-hour recall, a scored
+rule list is the fallback.
 
-  Labels are about 1% of transfers, so chance precision is about 0.01.
+## How much these numbers are worth
 
-## Known limits (stated, not hidden)
+The generator plants the anomalies, and the features were designed knowing
+it. That makes this a **self-consistency check, not evidence of fraud
+detection**.
 
-- **Inbound payments of a rapid drain are not found** (payment recall about 0.25). At
-  the moment they are paid, nothing yet shows a drain is coming; finding
-  them needs hindsight. The drain transfer itself is found, and with it the incident.
-- **Most remaining "false positives" are themselves suspicious:** transfers of the
-  whole balance, 40–260× the sender's median, to a never-paid payee. The
-  generator produces these as ordinary behaviour without labelling them. A
-  reviewer should see them, so they were not tuned away and the data was not changed to
-  flatter the model.
-- **Large one-off payments compete with those.** At seed 42 / 200 users only 1 of 4
-  `large_amount` incidents was in the top *k*; on other seeds 5/6 and 2/2.
-- **The model is refitted per request on the window.** That is fine at this scale
-  (15,000 transfers in under a second). A persisted model, drift checks and
-  feedback from reviewers are later work.
-- **The AI image grew to about 500 MB** (NumPy, SciPy, scikit-learn).
+Two review findings made it more honest:
+- **Ordinary users never paid at night,** so "night" alone was a perfect
+  signal. Now 2% of ordinary payments happen at night (ADR 0012), and
+  precision fell from about 0.75 to about 0.70.
+- **Night history counted the current night,** so the first odd-hour payment
+  hid the rest. It now counts earlier days only.
+
+A real system would train offline on chargeback and fraud labels, persist
+scores with the model version, and monitor drift.
+
+## Known limits
+
+- **Inbound payments of a rapid drain are rarely found.** When they arrive,
+  nothing shows a drain is coming. The drain itself is found.
+- **Most top-ranked "false positives" are whole-balance transfers to a new
+  payee.** A reviewer should see these anyway.
+- **Large one-off payments compete with them.** Recall varies by seed, from 0
+  to 100% of `large_amount` incidents.
 
 ## Tests
 
-- **Features, one by one** on hand-made sequences:
-  - the exact 10-minute and 3-hour edges
-  - payees known only after a successful payment
-  - the night rule, for a habitual night sender and without history
-  - top-ups ignored
-  - no look-ahead, both in pure code and on the database
-- **Model:** determinism; a burst outranks 600 ordinary payments with the right reasons; exact reason texts.
-- **Evaluation metrics** computed by hand.
-- **Against ground truth** (seed 42 fixture): P@k ≥ 0.65, AP ≥ 0.65, every kind found, ≥ 90% of incidents, more than 20× chance.
+- **Features:** each one tested on hand-made sequences at its exact edges, with no look-ahead.
+- **Model:**
+  - determinism
+  - reason texts
+  - a quality floor on the test fixture (P@k and AP ≥ 0.65, every kind and ≥ 90% of incidents found)
 - **Endpoint:**
-  - deterministic; sorted; exact shape
-  - window edges exactly on payments
-  - 11 invalid parameter sets, a repeated `limit`, admin only
+  - window edges and invalid parameters
+  - admin only
   - the row cap refuses rather than truncating
-- **Mutation checks: 18 of 18 caught**, including look-ahead, edges, the subsample size, the noisy feature, truncation, Unicode digits and the admin check. The first run missed an inclusive `to`, because no test window ended on a payment; one now does.
-- **`ai-check.sh`:** the endpoint ranks the synthetic history inside the real image, the top flags carry reasons, and it is admin only.
+  - one ranking at a time, with no connection held while scoring
+- **`ai-check.sh`** runs it inside the real image.

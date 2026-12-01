@@ -162,6 +162,17 @@ func TestMigrations(t *testing.T) {
 		})
 	})
 
+	t.Run("amount above the maximum rejected", func(t *testing.T) {
+		inTx(t, conn, func(tx pgx.Tx) {
+			f := seed(t, tx)
+			_, err := tx.Exec(ctx, `
+				INSERT INTO payments (type, sender_account_id, receiver_account_id, amount, currency,
+				                      status, initiated_by_user_id, request_id)
+				VALUES ('TRANSFER', $1, $2, 1000000001, 'INR', 'SUCCESS', $3, 'req-test')`, f.alice, f.bob, f.user)
+			wantSQLState(t, err, sqlstateCheckViolation)
+		})
+	})
+
 	t.Run("only one debit per payment", func(t *testing.T) {
 		inTx(t, conn, func(tx pgx.Tx) {
 			f := seed(t, tx)
@@ -223,6 +234,51 @@ func TestMigrations(t *testing.T) {
 				wantSQLState(t, err, sqlstateInsufficientPriv)
 				if !strings.Contains(err.Error(), "permission denied") {
 					t.Fatalf("expected permission error, got %v", err)
+				}
+			})
+		})
+	}
+
+	// fincore_app may update only the columns the code updates. Every other
+	// column of a money or identity row is out of reach, even for a SQL bug.
+	for _, stmt := range []string{
+		`UPDATE payments SET amount = 1`,
+		`UPDATE payments SET status = 'SUCCESS'`,
+		`UPDATE users SET role = 'ADMIN'`,
+		`UPDATE users SET email = 'x@example.com'`,
+		`UPDATE accounts SET user_id = NULL`,
+		`UPDATE accounts SET status = 'ACTIVE'`,
+		`UPDATE outbox_events SET payload = '{}'`,
+		`UPDATE notifications SET message = 'x'`,
+		`UPDATE refresh_tokens SET user_id = NULL`,
+	} {
+		t.Run("fincore_app denied: "+stmt, func(t *testing.T) {
+			inTx(t, conn, func(tx pgx.Tx) {
+				seed(t, tx)
+				if _, err := tx.Exec(ctx, `SET LOCAL ROLE fincore_app`); err != nil {
+					t.Fatal(err)
+				}
+				_, err := tx.Exec(ctx, stmt)
+				wantSQLState(t, err, sqlstateInsufficientPriv)
+			})
+		})
+	}
+	for _, stmt := range []string{
+		`UPDATE accounts SET balance = balance, updated_at = now()`,
+		`UPDATE users SET auth_version = auth_version, password_hash = password_hash`,
+		`UPDATE outbox_events SET processed_at = now(), attempts = 0, last_error = NULL, next_attempt_at = now()`,
+		`UPDATE refresh_tokens SET used_at = now(), revoked_at = now()`,
+		`SELECT 1 FROM accounts FOR UPDATE`,
+		`SELECT 1 FROM users FOR UPDATE`,
+	} {
+		t.Run("fincore_app allowed: "+stmt, func(t *testing.T) {
+			inTx(t, conn, func(tx pgx.Tx) {
+				seed(t, tx)
+				if _, err := tx.Exec(ctx, `SET LOCAL ROLE fincore_app`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tx.Exec(ctx, stmt); err != nil {
+					t.Fatal(err)
 				}
 			})
 		})

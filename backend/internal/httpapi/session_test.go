@@ -425,3 +425,88 @@ func TestLoginTimingDoesNotRevealEmails(t *testing.T) {
 		t.Fatalf("a wrong password took only %v: is the password really hashed?", best[0])
 	}
 }
+
+// lockWaiters counts this database's sessions blocked on a lock.
+func (m *moneyEnv) lockWaiters(t *testing.T) int {
+	t.Helper()
+	return m.count(t, `SELECT count(*) FROM pg_stat_activity
+		WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`)
+}
+
+func (m *moneyEnv) waitForLockWaiters(t *testing.T, n int) {
+	t.Helper()
+	deadline := time.Now().Add(1500 * time.Millisecond) // inside lock_timeout (2s)
+	for m.lockWaiters(t) < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("never saw %d sessions waiting on a lock", n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A refresh racing a logout-all must not leave a working session behind.
+// The interleaving is forced: a third session holds the refresh token's row,
+// so the refresh is stopped mid-transaction while logout-all runs. Before
+// the fix, logout-all never saw the token the refresh then inserted, and an
+// attacker refreshing a stolen token in a loop outlived logout-all (and a
+// password change, which uses the same RevokeAll).
+func TestRefreshRacingLogoutAllLeavesNoSession(t *testing.T) {
+	m, _ := sessionEnv(t, httpapi.Limits{})
+	_, a := m.login(t, "alice@example.com", alicePassword)
+	ctx := context.Background()
+
+	blocker, err := m.db.Owner.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = blocker.Rollback(ctx) }()
+	if _, err := blocker.Exec(ctx, `SELECT 1 FROM refresh_tokens WHERE token_hash = $1 FOR UPDATE`,
+		auth.HashToken(a.RefreshToken)); err != nil {
+		t.Fatal(err)
+	}
+
+	type refreshed struct {
+		code int
+		tk   tokens
+	}
+	refreshDone := make(chan refreshed, 1)
+	go func() {
+		rec, tk := m.refresh(t, a.RefreshToken)
+		refreshDone <- refreshed{rec.Code, tk}
+	}()
+	m.waitForLockWaiters(t, 1)
+	logoutDone := make(chan int, 1)
+	go func() { logoutDone <- m.postJSON(t, "/api/v1/auth/logout-all", a.AccessToken, "").Code }()
+	m.waitForLockWaiters(t, 2)
+	_ = blocker.Rollback(ctx)
+
+	r := <-refreshDone
+	if code := <-logoutDone; code != http.StatusNoContent {
+		t.Fatalf("logout-all = %d", code)
+	}
+	if r.code != http.StatusOK {
+		return // refused outright: no session survives
+	}
+	if code, _ := m.meStatus(t, r.tk.AccessToken); code != http.StatusUnauthorized {
+		t.Errorf("access token from the racing refresh = %d after logout-all, want 401", code)
+	}
+	if rec, _ := m.refresh(t, r.tk.RefreshToken); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("refresh token from the racing refresh = %d after logout-all, want 401", rec.Code)
+	}
+}
+
+// Logout audits only a logout that ended a session. Repeating it with the
+// same token writes nothing, so one token cannot grow the append-only audit
+// log without limit.
+func TestRepeatedLogoutIsAuditedOnce(t *testing.T) {
+	m, _ := sessionEnv(t, httpapi.Limits{})
+	_, a := m.login(t, "alice@example.com", alicePassword)
+	for i := 0; i < 10; i++ {
+		if rec := m.postJSON(t, "/api/v1/auth/logout", "", fmt.Sprintf(`{"refresh_token":%q}`, a.RefreshToken)); rec.Code != http.StatusNoContent {
+			t.Fatalf("logout %d = %d", i, rec.Code)
+		}
+	}
+	if n := m.count(t, `SELECT count(*) FROM audit_log WHERE action = 'auth.logout'`); n != 1 {
+		t.Fatalf("10 logouts with one token wrote %d audit rows, want 1", n)
+	}
+}
