@@ -1,6 +1,5 @@
 // Package synthetic generates months of realistic, back-dated FinCore payment
-// history for analytics and anomaly-detection work (Blueprint §9: "synthetic
-// payment data first"; ADR 0012).
+// history for analytics and anomaly-detection work (ADR 0012).
 //
 // Generate is pure and deterministic: the same Config always produces the
 // same Plan, byte for byte (see Plan.Digest). It simulates users over time
@@ -13,8 +12,8 @@
 // A differential test replays a Plan through the real payments code and
 // requires identical outcomes.
 //
-// Anomalies can be injected and are returned as ground-truth labels, so the
-// Phase 10 detectors can be scored. The labels never enter the database.
+// Anomalies can be injected and are returned as ground-truth labels, so
+// anomaly detectors can be scored. The labels never enter the database.
 //
 // Write loads a Plan into an empty FinCore database in one transaction and
 // refuses to commit unless reconciliation passes (see write.go).
@@ -22,6 +21,7 @@ package synthetic
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -44,7 +44,7 @@ const (
 	Currency    = "INR"
 )
 
-// Anomaly kinds: the ground-truth labels for Phase 10.
+// Anomaly kinds: the ground-truth labels.
 const (
 	KindLargeAmount  = "large_amount"  // one transfer 20-50x the sender's typical amount
 	KindBurst        = "burst"         // 15-30 transfers to new counterparties within 10 minutes
@@ -212,9 +212,11 @@ const (
 	maxContacts  = 12
 	freezeShare  = 0.03
 	topUpChance  = 0.04 // per account per day, besides salary
-	frozenRetry  = 0.15 // a frozen account still tries to pay, at this share of its rate
 	anomalyEvery = 50   // one anomaly of each kind per this many accounts
-	sweepShare   = 0.01 // transfers that send the whole balance (the funds rule's boundary)
+	// sweepShare of ordinary transfers send exactly the whole balance. Without
+	// them no payment sits on the funds rule's boundary, and an off-by-one in
+	// it (<= for <) went unnoticed by every test.
+	sweepShare = 0.01
 )
 
 type acct struct {
@@ -243,29 +245,25 @@ const (
 
 type event struct {
 	at       time.Time
-	seq      int
 	kind     evKind
 	from, to int // account indexes; -1 = choose when processed
 	amount   int64
-	amountFn func(senderBalance int64) int64 // computed when processed, if set
-	newPeer  bool                            // receiver must never have been paid by the sender
-	label    string
-	labelAcc int
+	// share, if set, makes the amount this share of the sender's balance at
+	// the time: 1 spends exactly all of it, above 1 is more than it has.
+	share   float64
+	newPeer bool   // receiver must never have been paid by the sender
+	label   string // anomaly kind; the labelled account is from, or to if from is -1
 }
 
 type gen struct {
-	cfg      Config
-	rng      *rand.Rand
-	plan     *Plan
-	start    time.Time
-	end      time.Time
-	day0     time.Time // IST midnight on or before start
-	accts    []*acct
-	events   []event
-	byElig   []int // account indexes by eligible time
-	eligible []int // processing: accounts eligible so far
-	seq      int
-	reqN     int
+	cfg    Config
+	rng    *rand.Rand
+	plan   *Plan
+	start  time.Time
+	end    time.Time
+	day0   time.Time // IST midnight on or before start
+	accts  []*acct
+	events []event // in the order scheduled; process sorts them stably by time
 }
 
 // Generate builds the plan for cfg. It checks the sizes but not the clock:
@@ -298,10 +296,8 @@ func Generate(cfg Config) (*Plan, error) {
 
 func (g *gen) uuid() UUID {
 	var u UUID
-	a, b := g.rng.Uint64(), g.rng.Uint64()
-	for i := range 8 {
-		u[i], u[8+i] = byte(a>>(8*i)), byte(b>>(8*i))
-	}
+	binary.LittleEndian.PutUint64(u[:8], g.rng.Uint64())
+	binary.LittleEndian.PutUint64(u[8:], g.rng.Uint64())
 	u[6] = u[6]&0x0f | 0x40 // version 4
 	u[8] = u[8]&0x3f | 0x80 // RFC 4122 variant
 	return u
@@ -356,15 +352,11 @@ func (g *gen) dayTime(d int) time.Time {
 	return micro(g.day0.AddDate(0, 0, d).Add(time.Duration(h * float64(time.Hour))))
 }
 
-func (g *gen) inWindow(t time.Time) bool { return !t.Before(g.start) && t.Before(g.end) }
-
+// push schedules e, unless it falls outside the history.
 func (g *gen) push(e event) {
-	if !g.inWindow(e.at) {
-		return
+	if !e.at.Before(g.start) && e.at.Before(g.end) {
+		g.events = append(g.events, e)
 	}
-	e.seq = g.seq
-	g.seq++
-	g.events = append(g.events, e)
 }
 
 func (g *gen) pickPersona() *persona {
@@ -384,8 +376,7 @@ func (g *gen) people() {
 	span := g.end.Sub(g.start)
 	g.plan.AdminID = g.uuid()
 	admin := User{ID: g.plan.AdminID, Name: "Synthetic Operator", Email: "operator@" + EmailDomain,
-		Role: "ADMIN", Persona: "operator", CreatedAt: micro(g.start)}
-	g.fillToken(&admin)
+		Role: "ADMIN", Persona: "operator", CreatedAt: micro(g.start), TokenHash: g.tokenHash()}
 	g.plan.Users = append(g.plan.Users, admin)
 
 	for i := range g.cfg.Users {
@@ -398,40 +389,28 @@ func (g *gen) people() {
 			join = g.start.Add(g.dur(0, time.Duration(float64(span)*0.7)))
 		}
 		u := User{ID: g.uuid(), Name: fmt.Sprintf("Synthetic %s %04d", strings.ToUpper(p.name[:1])+p.name[1:], i+1),
-			Email: fmt.Sprintf("user%05d@%s", i+1, EmailDomain), Role: "USER", Persona: p.name, CreatedAt: micro(join)}
-		g.fillToken(&u)
+			Email: fmt.Sprintf("user%05d@%s", i+1, EmailDomain), Role: "USER", Persona: p.name, CreatedAt: micro(join),
+			TokenHash: g.tokenHash()}
 		g.plan.Users = append(g.plan.Users, u)
-		n := 1
-		if g.rng.Float64() < 0.08 {
-			n = 2
-		}
-		opened := join
-		for range n {
-			opened = opened.Add(g.dur(time.Minute, 10*time.Minute))
-			if opened.Add(2 * time.Hour).After(g.end) {
-				break // too close to the end to open and fund an account
-			}
+		opened := join.Add(g.dur(time.Minute, 10*time.Minute))
+		if opened.Add(2 * time.Hour).Before(g.end) { // otherwise too close to the end to open and fund an account
 			g.newAccount(len(g.plan.Users)-1, p, opened)
-			opened = opened.Add(g.dur(time.Hour, 72*time.Hour)) // a second account comes later
 		}
 	}
-	for _, a := range g.accts {
-		g.byElig = append(g.byElig, a.idx)
-	}
-	slices.SortStableFunc(g.byElig, func(x, y int) int { return g.accts[x].eligible.Compare(g.accts[y].eligible) })
 }
 
-func (g *gen) fillToken(u *User) {
-	for i := range 4 {
-		v := g.rng.Uint64()
-		for j := range 8 {
-			u.TokenHash[i*8+j] = byte(v >> (8 * j))
-		}
+// tokenHash is random, not a hash of anything: users.api_token_hash must be
+// unique and set, and no token exists that logs in as a synthetic user.
+func (g *gen) tokenHash() [32]byte {
+	var h [32]byte
+	for i := 0; i < 32; i += 8 {
+		binary.LittleEndian.PutUint64(h[i:], g.rng.Uint64())
 	}
+	return h
 }
 
 func (g *gen) newAccount(user int, p *persona, created time.Time) {
-	a := &acct{idx: len(g.accts), id: g.uuid(), user: user, p: p, created: micro(created), status: "ACTIVE"}
+	a := &acct{idx: len(g.accts), id: g.uuid(), user: user, p: p, created: micro(created), status: "ACTIVE", paid: map[int]bool{}}
 	a.typical = (p.typLo + g.rng.Int64N(p.typHi-p.typLo+1)) * money.MinorUnitsPerMajor
 	a.updated = a.created
 	first := a.created.Add(g.dur(time.Minute, time.Hour))
@@ -450,12 +429,11 @@ func (g *gen) routine() {
 	for _, a := range g.accts {
 		first := g.dayOf(a.eligible)
 		for d := first; d < days; d++ {
-			rate := a.p.rate * (1 + 0.15*math.Sin(2*math.Pi*float64(d)/7)) // a weekly rhythm
-			for range g.poisson(rate) {
+			for range g.poisson(a.p.rate) {
 				at := g.dayTime(d)
 				e := event{at: at, kind: evTransfer, from: a.idx, to: -1, amount: g.amount(a.typical, 1)}
 				if g.rng.Float64() < sweepShare {
-					e.amountFn = func(bal int64) int64 { return bal } // send everything: exactly the balance
+					e.share = 1
 				}
 				if at.After(a.eligible) {
 					g.push(e)
@@ -517,45 +495,43 @@ func (g *gen) anomalies() {
 		if a, at, ok := g.anomalyCandidate("regular", "salaried"); ok { // large_amount
 			amt := clampAmount(int64(float64(a.typical) * g.uniform(20, 50)))
 			g.push(event{at: micro(at.Add(-g.dur(24*time.Hour, 72*time.Hour))), kind: evTopUp, from: -1, to: a.idx, amount: clampAmount(amt + amt/10)})
-			g.push(event{at: at, kind: evTransfer, from: a.idx, to: -1, amount: amt, newPeer: true, label: KindLargeAmount, labelAcc: a.idx})
+			g.push(event{at: at, kind: evTransfer, from: a.idx, to: -1, amount: amt, newPeer: true, label: KindLargeAmount})
 		}
 		if a, at, ok := g.anomalyCandidate("regular", "salaried"); ok { // burst
 			k := 15 + g.rng.IntN(16)
 			g.push(event{at: micro(at.Add(-24 * time.Hour)), kind: evTopUp, from: -1, to: a.idx, amount: clampAmount(a.typical * int64(k))})
 			for range k {
 				g.push(event{at: micro(at.Add(g.dur(0, 10*time.Minute))), kind: evTransfer, from: a.idx, to: -1,
-					amount: g.amount(a.typical, 0.5), newPeer: true, label: KindBurst, labelAcc: a.idx})
+					amount: g.amount(a.typical, 0.5), newPeer: true, label: KindBurst})
 			}
 		}
 		if a, at, ok := g.anomalyCandidate("dormant", "regular"); ok { // rapid_drain
-			for range 3 + g.rng.IntN(4) {
+			for range 3 + g.rng.IntN(4) { // each payer sends a third of what it has
 				g.push(event{at: micro(at.Add(-g.dur(10*time.Minute, 3*time.Hour))), kind: evTransfer, from: -1, to: a.idx,
-					amountFn: func(bal int64) int64 { return bal / 3 }, label: KindRapidDrain, labelAcc: a.idx})
+					share: 1.0 / 3, label: KindRapidDrain})
 			}
-			share := g.uniform(0.90, 0.98)
 			g.push(event{at: micro(at.Add(g.dur(10*time.Minute, time.Hour))), kind: evTransfer, from: a.idx, to: -1, newPeer: true,
-				amountFn: func(bal int64) int64 { return int64(float64(bal)*share) / 100 * 100 }, label: KindRapidDrain, labelAcc: a.idx})
+				share: g.uniform(0.90, 0.98), label: KindRapidDrain})
 		}
 		if a, at, ok := g.anomalyCandidate("regular", "salaried"); ok { // odd_hour
 			night := g.day0.AddDate(0, 0, g.dayOf(at))
 			for range 3 + g.rng.IntN(4) {
 				t := micro(night.Add(g.dur(time.Hour, 4*time.Hour-time.Microsecond)))
-				g.push(event{at: t, kind: evTransfer, from: a.idx, to: -1, amount: g.amount(a.typical, 2.5), label: KindOddHour, labelAcc: a.idx})
+				g.push(event{at: t, kind: evTransfer, from: a.idx, to: -1, amount: g.amount(a.typical, 2.5), label: KindOddHour})
 			}
 		}
 		if a, at, ok := g.anomalyCandidate("regular", "salaried"); ok { // failure_storm
 			for range 8 + g.rng.IntN(8) {
-				extra := int64(float64(a.typical) * g.uniform(1, 4))
 				g.push(event{at: micro(at.Add(g.dur(0, 10*time.Minute))), kind: evTransfer, from: a.idx, to: -1,
-					amountFn: func(bal int64) int64 { return bal + extra }, label: KindFailureStorm, labelAcc: a.idx})
+					share: g.uniform(1.2, 2), label: KindFailureStorm})
 			}
 		}
 	}
 }
 
 // freezes freezes a few ordinary accounts at some point after their first
-// week. Frozen accounts keep trying to pay now and then, and others still
-// try to pay them: both fail with ACCOUNT_INACTIVE.
+// week. Their owners keep trying to pay as before, and others still pay
+// them and top them up: all of it fails with ACCOUNT_INACTIVE.
 func (g *gen) freezes() {
 	for _, a := range g.accts {
 		if a.anomalous || g.rng.Float64() >= freezeShare {
@@ -567,29 +543,19 @@ func (g *gen) freezes() {
 		}
 		at := micro(lo.Add(g.dur(0, g.end.Sub(lo)-time.Microsecond)))
 		g.push(event{at: at, kind: evFreeze, from: a.idx, to: a.idx})
-		for d := g.dayOf(at); d <= g.dayOf(g.end); d++ {
-			for range g.poisson(a.p.rate * frozenRetry) {
-				if t := g.dayTime(d); t.After(at) {
-					g.push(event{at: t, kind: evTransfer, from: a.idx, to: -1, amount: g.amount(a.typical, 1)})
-				}
-			}
-		}
 	}
 }
 
-// pick chooses a counterparty for a, among accounts eligible so far:
-// usually a known contact, otherwise someone new, weighted towards
-// popular (merchant) accounts.
-func (g *gen) pick(a *acct, newPeer bool) int {
-	if a != nil && !newPeer && len(a.contacts) > 0 && g.rng.Float64() < a.p.contactBias {
+// pick chooses a counterparty for a among the accounts eligible at time
+// at: usually a known contact, otherwise someone new, weighted towards
+// popular (merchant) accounts. -1 if none is found.
+func (g *gen) pick(a *acct, at time.Time, newPeer bool) int {
+	if !newPeer && len(a.contacts) > 0 && g.rng.Float64() < a.p.contactBias {
 		return a.contacts[g.rng.IntN(len(a.contacts))]
 	}
-	if len(g.eligible) == 0 {
-		return -1
-	}
-	for range 200 {
-		c := g.eligible[g.rng.IntN(len(g.eligible))]
-		if a != nil && (c == a.idx || (newPeer && a.paid[c])) {
+	for range 500 {
+		c := g.rng.IntN(len(g.accts))
+		if c == a.idx || g.accts[c].eligible.After(at) || (newPeer && a.paid[c]) {
 			continue
 		}
 		if g.rng.Float64()*12 < g.accts[c].p.recvWeight {
@@ -600,9 +566,8 @@ func (g *gen) pick(a *acct, newPeer bool) int {
 }
 
 func (g *gen) payment(t payments.Type, from UUID, to UUID, amount int64, by UUID, at time.Time, reason string) Payment {
-	g.reqN++
 	p := Payment{ID: g.uuid(), Type: t, SenderID: from, ReceiverID: to, Amount: amount, Status: "SUCCESS",
-		InitiatedBy: by, RequestID: fmt.Sprintf("syn_%d_%07d", g.cfg.Seed, g.reqN), CreatedAt: at}
+		InitiatedBy: by, RequestID: fmt.Sprintf("syn_%d_%07d", g.cfg.Seed, len(g.plan.Payments)+1), CreatedAt: at}
 	if reason != "" {
 		p.Status, p.FailureReason = "FAILED", reason
 	}
@@ -611,18 +576,8 @@ func (g *gen) payment(t payments.Type, from UUID, to UUID, amount int64, by UUID
 
 // process applies the events in time order with the payment rules.
 func (g *gen) process() {
-	slices.SortStableFunc(g.events, func(x, y event) int {
-		if c := x.at.Compare(y.at); c != 0 {
-			return c
-		}
-		return x.seq - y.seq
-	})
-	next := 0
+	slices.SortStableFunc(g.events, func(x, y event) int { return x.at.Compare(y.at) })
 	for _, e := range g.events {
-		for next < len(g.byElig) && !g.accts[g.byElig[next]].eligible.After(e.at) {
-			g.eligible = append(g.eligible, g.byElig[next])
-			next++
-		}
 		switch e.kind {
 		case evFreeze:
 			a := g.accts[e.from]
@@ -651,24 +606,28 @@ func (g *gen) process() {
 }
 
 func (g *gen) transfer(e event) {
+	labelled := e.from
+	if labelled < 0 {
+		labelled = e.to
+	}
 	from, to := e.from, e.to
 	if from < 0 {
-		from = g.pick(g.accts[to], true)
+		from = g.pick(g.accts[to], e.at, true)
 	}
 	if from < 0 {
 		return
 	}
 	s := g.accts[from]
 	if to < 0 {
-		to = g.pick(s, e.newPeer)
+		to = g.pick(s, e.at, e.newPeer)
 	}
 	if to < 0 || to == from {
 		return
 	}
 	r := g.accts[to]
 	amount := e.amount
-	if e.amountFn != nil {
-		amount = clampAmount(e.amountFn(s.balance))
+	if e.share > 0 {
+		amount = clampAmount(int64(float64(s.balance) * e.share))
 	}
 	// The order of the rules matches package payments.
 	reason := ""
@@ -684,14 +643,11 @@ func (g *gen) transfer(e event) {
 		if !slices.Contains(s.contacts, to) && len(s.contacts) < maxContacts {
 			s.contacts = append(s.contacts, to)
 		}
-		if s.paid == nil {
-			s.paid = map[int]bool{}
-		}
 		s.paid[to] = true
 	}
 	p := g.payment(payments.Transfer, s.id, r.id, amount, g.plan.Users[s.user].ID, e.at, reason)
 	g.plan.Payments = append(g.plan.Payments, p)
 	if e.label != "" {
-		g.plan.Labels = append(g.plan.Labels, Label{PaymentID: p.ID, AccountID: g.accts[e.labelAcc].id, Kind: e.label, At: e.at})
+		g.plan.Labels = append(g.plan.Labels, Label{PaymentID: p.ID, AccountID: g.accts[labelled].id, Kind: e.label, At: e.at})
 	}
 }

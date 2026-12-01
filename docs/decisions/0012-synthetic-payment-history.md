@@ -6,9 +6,8 @@
 
 ## Context
 
-The blueprint (§9) says the AI service "uses synthetic payment data first",
-and Phase 10 needs months of history with known anomalies to build and score
-detectors. The data must look like FinCore's own: it must reconcile, respect
+The AI service starts from synthetic payment data: anomaly detection needs
+months of history with known anomalies to build and score detectors. The data must look like FinCore's own: it must reconcile, respect
 every database constraint, and fail payments for the same reasons the payment
 path does. It must also never mix with real customers' money.
 
@@ -23,11 +22,11 @@ path does. It must also never mix with real customers' money.
    - Moving `-end` by whole days moves every timestamp and changes nothing else.
 3. **Behaviour:**
    - Users have personas: regular, salaried (monthly top-ups), merchant (popular receiver) and dormant.
-   - Users join over time and pay their contacts more than strangers.
-   - Activity follows the IST daytime with a weekly rhythm; 2% of ordinary payments happen at night, so night alone is not an anomaly.
+   - Each user has one account. Users join over time and pay their contacts more than strangers.
+   - Activity follows the IST daytime; 2% of ordinary payments happen at night, so night alone is not an anomaly.
    - Amounts are log-normal, mostly whole rupees, and capped at `money.MaxAmount`.
    - Some transfers send exactly the whole balance, so the funds rule's boundary is always exercised.
-   - A few accounts are frozen mid-history.
+   - A few accounts are frozen mid-history. Their owners keep paying as before, and others keep paying and topping them up, so `ACCOUNT_INACTIVE` arises on the sender, the receiver and top-ups.
 4. **Rules are applied in time order**, in the order of package `payments`:
    - `ACCOUNT_INACTIVE` first, then `INSUFFICIENT_FUNDS`; the treasury may go negative.
    - Failures therefore arise rather than being sprinkled in.
@@ -52,7 +51,7 @@ path does. It must also never mix with real customers' money.
      - new counterparties (never paid successfully, in either direction, before the window)
      - active days, first and last payment, net flow
      - sends by UTC hour
-   - These are the features Phase 10 starts from. IDs must be canonical lowercase UUIDs: one spelling per account.
+   - These are the features anomaly detection starts from. IDs must be canonical lowercase UUIDs: one spelling per account.
 
 ## Trade-offs
 
@@ -102,10 +101,18 @@ path does. It must also never mix with real customers' money.
 
 - The rule oracle caught a generator bug on its first run: an occasional top-up
   could be dated earlier in the day than the account it funded.
-- **Review (Phase 10b):**
+- **Review:**
   - Up to 22 burst payments per seed went to a payee the sender had already
     paid, because "new" was checked against the capped contact list. Fixed and
     tested.
   - No ordinary payment ever happened at night, which made the odd-hour labels
     trivially separable.
   - Both changes moved the golden digest.
+- **Simplification:** the generator was cut to what serves the anomaly
+  evaluation, the rule coverage and the differential test. Removed: second
+  accounts (8% of users), a weekly sine on activity (no feature uses the day
+  of the week), extra retries by frozen accounts (their ordinary payments
+  already fail), and amount closures (now a plain `share` of the sender's
+  balance). Kept: sweeps that spend exactly the balance, because without them
+  an off-by-one in the funds rule goes unnoticed. The golden digest moved; the
+  anomaly measurements in ADR 0013 were re-run.

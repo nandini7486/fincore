@@ -78,12 +78,12 @@ func TestDeterministic(t *testing.T) {
 	}
 }
 
-// Golden digest: pins the generator, so Phase 10 experiments on a seed are
+// Golden digest: pins the generator, so experiments on a seed are
 // reproducible. If a deliberate generator change breaks this, update the
 // value and say so in the PR: every published seed's data changes.
 func TestGoldenDigest(t *testing.T) {
 	p := gen(t, synthetic.Config{Seed: 42, Users: 50, Days: 60, End: end, Anomalies: true})
-	const want = "ce4331dacc40f52f6ba694bb0c5d79637df873fe93becf1d3a3372026a683bcb"
+	const want = "64bcb2c62e82e3d6db75c80fb008d127466104215c743922b8621dc328ee801e"
 	if got := p.Digest(); got != want {
 		t.Fatalf("digest = %s, want %s", got, want)
 	}

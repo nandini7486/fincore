@@ -1,4 +1,4 @@
-"""Account history profiles over generated history (Phase 9b).
+"""Account history profiles over generated history.
 
 A separate database is loaded with the real generator through the real CLI
 (`fincorectl seed synthetic`), then every profile field is checked against
