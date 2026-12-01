@@ -70,7 +70,9 @@ ts("API latency", [(f'histogram_quantile({q}, sum by (le) (rate(fincore_http_req
                    for q in (0.5, 0.95, 0.99)], "s",
    desc="Baseline p99 ~3 ms; knee ~20 ms at 1,300 req/s (docs/performance). FinCoreHighLatency: p99 > 250 ms for 10 min.")
 ts("p99 by route", [(f'histogram_quantile(0.99, sum by (le, route) (rate(fincore_http_request_duration_seconds_bucket{{{API}}}[5m])))', "{{route}}")], "s", x=8)
-ts("In-flight requests", [(f'fincore_http_requests_in_flight{{{API}}}', "in flight")], x=16)
+ts("In-flight requests", [(f'fincore_http_requests_in_flight{{{API}}}', "in flight"),
+                          (f'fincore_notification_streams{{{API}}}', "of which notification streams")], x=16,
+   desc="Open notification streams (Server-Sent Events) are long-lived requests; they are excluded from the latency histogram.")
 y += 8
 
 row("Money")

@@ -107,3 +107,26 @@ func GetForOwner(ctx context.Context, q db.DBTX, accountID, ownerID string) (Acc
 	}
 	return a, nil
 }
+
+// MaxListed bounds ListForOwner. Nobody needs more accounts than this; a
+// caller with more sees the oldest MaxListed.
+const MaxListed = 100
+
+// ListForOwner returns the user's accounts, oldest first.
+func ListForOwner(ctx context.Context, q db.DBTX, ownerID string) ([]Account, error) {
+	rows, err := q.Query(ctx, `SELECT `+columns+` FROM accounts WHERE user_id = $1 ORDER BY created_at, id LIMIT $2`,
+		ownerID, MaxListed)
+	if err != nil {
+		return nil, fmt.Errorf("list accounts: %w", err)
+	}
+	defer rows.Close()
+	var out []Account
+	for rows.Next() {
+		a, err := scan(rows)
+		if err != nil {
+			return nil, fmt.Errorf("list accounts: %w", err)
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}

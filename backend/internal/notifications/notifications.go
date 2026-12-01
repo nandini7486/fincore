@@ -61,7 +61,7 @@ func notifyReceiver(ctx context.Context, tx pgx.Tx, e outbox.Event) error {
 	}
 
 	msg := Message(ev, senderName)
-	_, err = tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		INSERT INTO notifications (user_id, event_id, message)
 		VALUES ($1, $2, $3)
 		ON CONFLICT (event_id) DO NOTHING`,
@@ -69,7 +69,10 @@ func notifyReceiver(ctx context.Context, tx pgx.Tx, e outbox.Event) error {
 	if err != nil {
 		return fmt.Errorf("insert notification: %w", err)
 	}
-	return nil
+	if tag.RowsAffected() == 0 {
+		return nil // a redelivery: already notified
+	}
+	return notify(ctx, tx, *receiverUser) // delivered to listeners on commit
 }
 
 // Message is the text shown to the receiver.

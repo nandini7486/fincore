@@ -27,6 +27,9 @@ type Deps struct {
 	Metrics *metrics.HTTP
 	// Limits are the rate limiters; the zero value disables them.
 	Limits Limits
+	// Stream configures GET /api/v1/notifications/stream; the zero value
+	// disables it.
+	Stream StreamConfig
 	// Signer issues and verifies JWT access tokens. Nil disables password
 	// login (API tokens still work).
 	Signer *auth.Signer
@@ -75,6 +78,7 @@ func NewRouter(d Deps) http.Handler {
 			r.Get("/me", me)
 			r.Post("/auth/logout-all", a.logoutAll)
 			r.Post("/me/password", a.changePassword)
+			r.Get("/accounts", listAccounts(d.DB))
 			r.Post("/accounts", createAccount(d.DB))
 			r.Get("/accounts/{accountID}", getAccount(d.DB))
 			r.With(auth.RequireRole(d.DB, auth.RoleAdmin), money).
@@ -83,6 +87,7 @@ func NewRouter(d Deps) http.Handler {
 			r.Get("/payments/{paymentID}", getPayment(d.DB))
 			r.Get("/accounts/{accountID}/payments", accountPayments(d.DB))
 			r.Get("/notifications", listNotifications(d.DB))
+			r.Get("/notifications/stream", streamNotifications(d.DB, d.Signer, d.Stream, d.Metrics))
 		})
 	})
 

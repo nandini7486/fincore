@@ -54,7 +54,13 @@ type HTTP struct {
 	duration    *prometheus.HistogramVec
 	inFlight    prometheus.Gauge
 	rateLimited *prometheus.CounterVec
+	streams     prometheus.Gauge
 }
+
+// StreamRoute is the long-lived notification stream. Its duration is how
+// long a browser stayed connected, not latency, so it is not observed in the
+// latency histogram (the latency SLO would otherwise always be breached).
+const StreamRoute = "/api/v1/notifications/stream"
 
 // NewHTTP registers the HTTP metrics on reg.
 func NewHTTP(reg prometheus.Registerer) *HTTP {
@@ -79,7 +85,11 @@ func NewHTTP(reg prometheus.Registerer) *HTTP {
 			Help: "Requests refused with 429, by limit (auth_failure, login_ip, login_account, user, money_write).",
 		}, []string{"limit"}),
 	}
-	reg.MustRegister(h.requests, h.duration, h.inFlight, h.rateLimited)
+	h.streams = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "fincore_notification_streams",
+		Help: "Open notification streams (Server-Sent Events).",
+	})
+	reg.MustRegister(h.requests, h.duration, h.inFlight, h.rateLimited, h.streams)
 	return h
 }
 
@@ -87,6 +97,19 @@ func NewHTTP(reg prometheus.Registerer) *HTTP {
 func (h *HTTP) RateLimited(limit string) {
 	if h != nil {
 		h.rateLimited.WithLabelValues(limit).Inc()
+	}
+}
+
+// StreamOpened and StreamClosed track open notification streams. Nil-safe.
+func (h *HTTP) StreamOpened() {
+	if h != nil {
+		h.streams.Inc()
+	}
+}
+
+func (h *HTTP) StreamClosed() {
+	if h != nil {
+		h.streams.Dec()
 	}
 }
 
@@ -106,7 +129,9 @@ func (h *HTTP) Middleware(next http.Handler) http.Handler {
 			method = "OTHER"
 		}
 		h.requests.WithLabelValues(method, route, strconv.Itoa(ww.Status())).Inc()
-		h.duration.WithLabelValues(method, route).Observe(time.Since(start).Seconds())
+		if route != StreamRoute {
+			h.duration.WithLabelValues(method, route).Observe(time.Since(start).Seconds())
+		}
 	})
 }
 

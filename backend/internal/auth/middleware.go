@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -26,6 +27,20 @@ type Options struct {
 	Signer *Signer
 }
 
+// Authenticate resolves a bearer token to its user. API tokens carry a
+// prefix; anything else is tried as a JWT access token. Both fail the same
+// way (ErrUnknownToken), including expired and revoked tokens. Long-lived
+// requests (the notification stream) call it again to notice revocation.
+func Authenticate(ctx context.Context, q db.DBTX, s *Signer, token string) (Identity, error) {
+	if strings.HasPrefix(token, tokenPrefix) {
+		return LookupByToken(ctx, q, token)
+	}
+	return LookupByAccessToken(ctx, q, s, token)
+}
+
+// BearerToken returns the token from an Authorization header value.
+func BearerToken(header string) (string, bool) { return bearerToken(header) }
+
 // Middleware authenticates the bearer token and stores the Identity in the
 // request context. Failures return 401 and are audited (best effort).
 func Middleware(q db.DBTX, opts Options) func(http.Handler) http.Handler {
@@ -36,15 +51,7 @@ func Middleware(q db.DBTX, opts Options) func(http.Handler) http.Handler {
 				unauthenticated(w, r, q, opts, "missing_token")
 				return
 			}
-			// API tokens carry a prefix; anything else is tried as a JWT
-			// access token. Both fail the same way (401).
-			var id Identity
-			var err error
-			if strings.HasPrefix(token, tokenPrefix) {
-				id, err = LookupByToken(r.Context(), q, token)
-			} else {
-				id, err = LookupByAccessToken(r.Context(), q, opts.Signer, token)
-			}
+			id, err := Authenticate(r.Context(), q, opts.Signer, token)
 			if errors.Is(err, ErrUnknownToken) {
 				unauthenticated(w, r, q, opts, "invalid_token")
 				return

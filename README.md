@@ -34,7 +34,8 @@ It is written in Go on PostgreSQL, with a read-only Python service for analytics
 | 8 | Prometheus, Grafana, alerts, SLOs | ✅ |
 | 9 | Read-only Python AI service; synthetic history; account profiles | ✅ |
 | 10 | Anomaly detection (Isolation Forest, reasons in words) | ✅ |
-| 11–12 | React dashboard with live notifications; webhooks | Planned |
+| 11 | Live notifications (SSE) ✅; React dashboard | In progress |
+| 12 | Webhooks | Planned |
 
 ## Problems this project tackles
 
@@ -61,6 +62,7 @@ It is written in Go on PostgreSQL, with a read-only Python service for analytics
 | `POST` | `/api/v1/auth/logout-all` | Bearer | Ends every session at once |
 | `POST` | `/api/v1/me/password` | Bearer | Change password; ends other sessions |
 | `GET` | `/api/v1/me` | Bearer | The authenticated user |
+| `GET` | `/api/v1/accounts` | Bearer | Your accounts |
 | `POST` | `/api/v1/accounts` | Bearer | Open an INR account |
 | `GET` | `/api/v1/accounts/{account_id}` | Bearer, owner | Account and balance |
 | `POST` | `/api/v1/accounts/{account_id}/topups` | Bearer, **admin** | Fund an account from the treasury |
@@ -68,6 +70,7 @@ It is written in Go on PostgreSQL, with a read-only Python service for analytics
 | `GET` | `/api/v1/payments/{payment_id}` | Bearer, sender's or receiver's owner | Payment details |
 | `GET` | `/api/v1/accounts/{account_id}/payments?limit=&cursor=` | Bearer, owner | History, newest first |
 | `GET` | `/api/v1/notifications?limit=&cursor=` | Bearer | Your notifications, newest first |
+| `GET` | `/api/v1/notifications/stream` | Bearer | New notifications live, as Server-Sent Events ([ADR 0014](docs/decisions/0014-live-notifications-over-sse.md)) |
 
 **Rules worth knowing:**
 - **Amounts** are decimal strings, greater than 0 with at most two decimals,
