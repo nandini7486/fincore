@@ -16,8 +16,7 @@ import (
 
 // Pool is the subset of *pgxpool.Pool the API needs.
 type Pool interface {
-	db.DBTX
-	db.TxBeginner
+	db.Pool
 	Ping(ctx context.Context) error
 }
 
@@ -43,7 +42,7 @@ func NewRouter(d Deps) http.Handler {
 	if d.Metrics != nil {
 		r.Use(d.Metrics.Middleware)
 	}
-	r.Use(accessLog, recoverer)
+	r.Use(accessLog, recoverer, secureHeaders)
 
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusNotFound, "NOT_FOUND", "Resource not found.")
@@ -56,7 +55,7 @@ func NewRouter(d Deps) http.Handler {
 	r.Get("/readyz", readyz(d.DB))
 
 	r.Route("/api/v1", func(r chi.Router) {
-		a := authDeps{db: d.DB, signer: d.Signer, failures: d.Limits.AuthFailures, account: d.Limits.LoginPerAccount, metrics: d.Metrics}
+		a := authDeps{db: d.DB, signer: d.Signer, failures: d.Limits.AuthFailures, account: d.Limits.LoginPerAccount, loginIP: d.Limits.LoginPerIP, metrics: d.Metrics}
 
 		// Public: obtaining and ending sessions. Failures share the per-IP
 		// failure limit with bad bearer tokens (ADR 0006, ADR 0007).
@@ -68,7 +67,7 @@ func NewRouter(d Deps) http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(auth.Middleware(d.DB, auth.Options{
 				FailureLimit: d.Limits.AuthFailures,
-				OnLimited:    func(*http.Request) { d.Metrics.RateLimited("auth_failure") },
+				OnLimited:    func(*http.Request) { d.Metrics.RateLimited("auth_failure") }, // nil-safe: no-op without metrics
 				Signer:       d.Signer,
 			}))
 			r.Use(limitUser(d.Limits.PerUser, "user", d.Metrics))
@@ -106,8 +105,18 @@ func readyz(p Pool) http.HandlerFunc {
 	}
 }
 
+type meResponse struct {
+	UserID     string `json:"user_id"`
+	Name       string `json:"name"`
+	Email      string `json:"email"`
+	Role       string `json:"role"`
+	AuthMethod string `json:"auth_method"`
+}
+
 // me returns the authenticated caller. Useful to verify a token.
 func me(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
-	httpx.WriteJSON(w, http.StatusOK, id)
+	httpx.WriteJSON(w, http.StatusOK, meResponse{
+		UserID: id.UserID, Name: id.Name, Email: id.Email, Role: string(id.Role), AuthMethod: string(id.AuthMethod),
+	})
 }

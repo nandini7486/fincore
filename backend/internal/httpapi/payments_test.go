@@ -280,3 +280,13 @@ func TestPaymentValidation(t *testing.T) {
 		t.Fatalf("payments stored from invalid requests = %d, %v", n, err)
 	}
 }
+
+// A malformed account ID in a top-up path is the same 404 as a missing
+// account, whatever else is wrong with the request.
+func TestTopUpMalformedAccountIsNotFoundBeforeBodyChecks(t *testing.T) {
+	m := setupMoney(t)
+	rec := m.send(t, http.MethodPost, "/api/v1/accounts/not-a-uuid/topups", m.adminToken, nil, `{"bad json`)
+	if rec.Code != http.StatusNotFound || decodeError(t, rec).Code != "ACCOUNT_NOT_FOUND" {
+		t.Fatalf("got %d %s, want 404 ACCOUNT_NOT_FOUND", rec.Code, rec.Body)
+	}
+}

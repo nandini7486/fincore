@@ -20,6 +20,14 @@ import (
 // SupportedCurrency is the only currency in V1 (Blueprint §1.3).
 const SupportedCurrency = "INR"
 
+// Account types and statuses, as stored.
+const (
+	TypeUser     = "USER"
+	TypeTreasury = "TREASURY"
+	StatusActive = "ACTIVE"
+	StatusFrozen = "FROZEN"
+)
+
 var (
 	ErrInvalidInput = errors.New("invalid input")
 	ErrNotFound     = errors.New("account not found")

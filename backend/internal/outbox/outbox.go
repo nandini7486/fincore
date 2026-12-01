@@ -32,6 +32,18 @@ import (
 )
 
 // Event types written in V1.
+// SucceededEvent is the outbox payload for payment.succeeded and
+// topup.succeeded. Consumers read it instead of re-querying the payment.
+type SucceededEvent struct {
+	PaymentID         string `json:"payment_id"`
+	Type              string `json:"type"` // TRANSFER or TOPUP
+	SenderAccountID   string `json:"sender_account_id"`
+	ReceiverAccountID string `json:"receiver_account_id"`
+	AmountMinor       int64  `json:"amount_minor"`
+	Currency          string `json:"currency"`
+	InitiatedBy       string `json:"initiated_by_user_id"`
+}
+
 const (
 	PaymentSucceeded = "payment.succeeded"
 	TopUpSucceeded   = "topup.succeeded"
@@ -67,14 +79,9 @@ func Write(ctx context.Context, tx pgx.Tx, eventType, aggregateID string, payloa
 // It must be idempotent: the same event may be delivered more than once.
 type Handler func(ctx context.Context, tx pgx.Tx, e Event) error
 
-// Pool is what the worker needs from *pgxpool.Pool.
-type Pool interface {
-	db.TxBeginner
-}
-
 // Worker delivers pending outbox events to handlers.
 type Worker struct {
-	DB       Pool
+	DB       db.TxBeginner
 	Handlers map[string]Handler
 	// Backoff returns the delay before retrying an event that has failed
 	// attempts times. Defaults to DefaultBackoff.

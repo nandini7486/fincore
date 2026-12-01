@@ -35,12 +35,18 @@ func init() {
 	}
 }
 
-// ErrWeakPassword is the base error for any password-policy failure; the
-// wrapped message says which rule failed and is safe to show the user.
+// ErrWeakPassword matches every password-policy failure (errors.Is).
 var ErrWeakPassword = errors.New("password does not meet the policy")
 
+// PolicyError is a password-policy failure. Reason says which rule failed
+// and is safe to show the user.
+type PolicyError struct{ Reason string }
+
+func (e *PolicyError) Error() string        { return ErrWeakPassword.Error() + ": " + e.Reason }
+func (e *PolicyError) Is(target error) bool { return target == ErrWeakPassword }
+
 func weak(format string, a ...any) error {
-	return fmt.Errorf("%w: "+format, append([]any{ErrWeakPassword}, a...)...)
+	return &PolicyError{Reason: fmt.Sprintf(format, a...)}
 }
 
 // CheckPasswordPolicy reports whether pw may be set as a password. avoid

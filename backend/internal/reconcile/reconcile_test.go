@@ -2,7 +2,6 @@ package reconcile_test
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -78,14 +77,9 @@ func (b *books) account(owner string) string {
 func (b *books) move(fn func(context.Context, pgx.Tx, payments.Request) (payments.Payment, error), r payments.Request) string {
 	b.t.Helper()
 	var p payments.Payment
-	var ruleErr *payments.RuleError
 	err := db.WithTx(context.Background(), b.db.App, func(tx pgx.Tx) error {
 		var err error
 		p, err = fn(context.Background(), tx, r)
-		if errors.As(err, &ruleErr) {
-			p = ruleErr.Payment
-			return nil
-		}
 		return err
 	})
 	if err != nil {

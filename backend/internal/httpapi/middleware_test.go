@@ -49,3 +49,35 @@ func TestRecovererReturns500(t *testing.T) {
 		t.Fatal("panic value leaked to client")
 	}
 }
+
+// A panic after part of the response was sent must not append an error body
+// to it: the connection is aborted instead (net/http drops it quietly).
+func TestRecovererAbortsAfterAPartialResponse(t *testing.T) {
+	h := recoverer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"partial":`))
+		panic("boom")
+	}))
+	rec := httptest.NewRecorder()
+	defer func() {
+		if r := recover(); r != http.ErrAbortHandler {
+			t.Fatalf("recovered %v, want http.ErrAbortHandler", r)
+		}
+		if strings.Contains(rec.Body.String(), "INTERNAL") {
+			t.Fatalf("error body appended to a partial response: %q", rec.Body.String())
+		}
+	}()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	t.Fatal("handler returned normally")
+}
+
+func TestEveryResponseIsNotCacheableOrSniffable(t *testing.T) {
+	h := NewRouter(Deps{})
+	for _, path := range []string{"/healthz", "/nope", "/api/v1/me"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("%s: Cache-Control=%q X-Content-Type-Options=%q", path, rec.Header().Get("Cache-Control"), rec.Header().Get("X-Content-Type-Options"))
+		}
+	}
+}

@@ -29,13 +29,13 @@ func Handlers() map[string]outbox.Handler {
 // account. It is idempotent: notifications.event_id is UNIQUE, so a
 // redelivered event inserts nothing (ON CONFLICT DO NOTHING).
 func notifyReceiver(ctx context.Context, tx pgx.Tx, e outbox.Event) error {
-	var ev payments.SucceededEvent
+	var ev outbox.SucceededEvent
 	if err := json.Unmarshal(e.Payload, &ev); err != nil {
 		return fmt.Errorf("decode %s payload: %w", e.Type, err)
 	}
 	// Validate before querying, so a bad event is recorded with a clear
 	// reason instead of a raw SQL error.
-	if (ev.Type != payments.Transfer && ev.Type != payments.TopUp) ||
+	if (ev.Type != string(payments.Transfer) && ev.Type != string(payments.TopUp)) ||
 		!ids.IsUUID(ev.SenderAccountID) || !ids.IsUUID(ev.ReceiverAccountID) || ev.AmountMinor <= 0 {
 		return fmt.Errorf("%s payload is incomplete or invalid", e.Type)
 	}
@@ -74,9 +74,9 @@ func notifyReceiver(ctx context.Context, tx pgx.Tx, e outbox.Event) error {
 }
 
 // Message is the text shown to the receiver.
-func Message(ev payments.SucceededEvent, senderName *string) string {
+func Message(ev outbox.SucceededEvent, senderName *string) string {
 	amount := money.FormatINR(ev.AmountMinor)
-	if ev.Type == payments.TopUp {
+	if ev.Type == string(payments.TopUp) {
 		return amount + " was added to your account."
 	}
 	if senderName != nil && *senderName != "" {

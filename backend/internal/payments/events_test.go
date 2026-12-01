@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/nandini7486/fincore/backend/internal/auth"
+	"github.com/nandini7486/fincore/backend/internal/outbox"
 	"github.com/nandini7486/fincore/backend/internal/payments"
 )
 
@@ -24,7 +25,7 @@ func TestSuccessfulPaymentsWriteExactlyOneEvent(t *testing.T) {
 	}
 	failed, _ := f.transfer(alice, aliceAcct, bobAcct, 999999) // INSUFFICIENT_FUNDS
 
-	event := func(paymentID string) (string, payments.SucceededEvent, int) {
+	event := func(paymentID string) (string, outbox.SucceededEvent, int) {
 		t.Helper()
 		var typ string
 		var raw []byte
@@ -35,7 +36,7 @@ func TestSuccessfulPaymentsWriteExactlyOneEvent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var ev payments.SucceededEvent
+		var ev outbox.SucceededEvent
 		if n > 0 {
 			if err := json.Unmarshal(raw, &ev); err != nil {
 				t.Fatal(err)
@@ -44,7 +45,7 @@ func TestSuccessfulPaymentsWriteExactlyOneEvent(t *testing.T) {
 		return typ, ev, n
 	}
 
-	if typ, ev, n := event(top.ID); n != 1 || typ != "topup.succeeded" || ev.Type != payments.TopUp ||
+	if typ, ev, n := event(top.ID); n != 1 || typ != "topup.succeeded" || ev.Type != string(payments.TopUp) ||
 		ev.ReceiverAccountID != aliceAcct || ev.AmountMinor != 5000 || ev.InitiatedBy != f.admin {
 		t.Fatalf("top-up event: n=%d type=%s payload=%+v", n, typ, ev)
 	}

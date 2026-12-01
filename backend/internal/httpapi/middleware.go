@@ -71,15 +71,31 @@ func accessLog(next http.Handler) http.Handler {
 // recoverer turns a panic into a logged 500 instead of a dropped connection.
 func recoverer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 		defer func() {
 			if rec := recover(); rec != nil {
 				if rec == http.ErrAbortHandler {
 					panic(rec)
 				}
 				reqctx.Logger(r.Context()).Error("panic", "panic", rec, "stack", string(debug.Stack()))
+				if ww.Status() != 0 {
+					// Part of a response is already out; appending an error
+					// body would corrupt it. Drop the connection instead.
+					panic(http.ErrAbortHandler)
+				}
 				httpx.WriteError(w, r, http.StatusInternalServerError, "INTERNAL", "An unexpected error occurred.")
 			}
 		}()
+		next.ServeHTTP(ww, r)
+	})
+}
+
+// secureHeaders marks every response as not cacheable (balances, payments
+// and tokens are per user and change) and not to be content-sniffed.
+func secureHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		next.ServeHTTP(w, r)
 	})
 }

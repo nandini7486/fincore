@@ -118,6 +118,7 @@ func limits(c config.RateLimitConfig) httpapi.Limits {
 		PerUser:         ratelimit.New(c.UserPerSec, c.UserBurst, c.MaxKeys),
 		MoneyWrites:     ratelimit.New(c.MoneyPerSec, c.MoneyBurst, c.MaxKeys),
 		LoginPerAccount: ratelimit.New(c.LoginPerMin/60, c.LoginBurst, c.MaxKeys),
+		LoginPerIP:      ratelimit.New(c.LoginIPPerMin/60, c.LoginIPBurst, c.MaxKeys),
 	}
 }
 

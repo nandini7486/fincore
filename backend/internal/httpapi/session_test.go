@@ -370,6 +370,9 @@ func TestLoginDisabledWithoutSigningKey(t *testing.T) {
 	if code, _ := m.meStatus(t, "eyJhbGciOiJFZERTQSJ9.e30.x"); code != http.StatusUnauthorized {
 		t.Fatalf("JWT without a signer = %d", code)
 	}
+	// Logout answers like login and refresh: there are no sessions to end.
+	rec = m.postJSON(t, "/api/v1/auth/logout", "", `{"refresh_token":"fcr_x"}`)
+	wantError(t, rec, http.StatusServiceUnavailable, "LOGIN_NOT_CONFIGURED")
 }
 
 // Password guessing is bounded by the per-IP failure limit, unaudited beyond it.
