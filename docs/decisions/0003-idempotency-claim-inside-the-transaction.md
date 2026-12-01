@@ -48,3 +48,10 @@ ON CONFLICT (user_id, key) DO UPDATE ... WHERE idempotency_records.expires_at <=
   different key order or whitespace.
 - Concurrency tests must force the interleaving (hold a lock) rather than rely
   on timing: a random-timing test missed the naive bug most of the time.
+
+## Where it lives
+
+`payments.Idempotent` runs the whole sequence: timeouts, then claim, move,
+store the response and commit. The HTTP layer passes in a function that turns
+the payment into the response it stores and replays, so `payments` never
+deals with HTTP status codes or JSON.

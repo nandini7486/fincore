@@ -55,11 +55,15 @@ path does. It must also never mix with real customers' money.
 
 ## Trade-offs
 
-- The generator keeps its own copy of the payment rules, to load months of
-  history quickly with back-dated timestamps (the payment path uses `now()`).
-  Drift is prevented by a **differential test**: a plan is replayed through the real
-  `payments.CreateTransfer`/`CreateTopUp`, with the same freezes, and every
-  payment's outcome and every final balance must match.
+- **One copy of the rules.** The generator decides every payment with
+  `payments.Check`, the same function the live payment path uses.
+  - **Loading** is still a bulk load rather than a replay through
+    `CreateTransfer`. That would need a back-dating option in the live money
+    path, an extra audit row and outbox event for every payment, and UPDATE
+    on `accounts.status` for the app login, which migration 13 removed.
+  - **A differential test** still replays a plan through the real
+    `CreateTransfer`/`CreateTopUp` with the same freezes; every outcome and
+    final balance must match.
 - The golden digest means any change to the generator changes every seed's
   data. That is deliberate: experiments must say which generator they used.
   Update the golden value only on purpose.

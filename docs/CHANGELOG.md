@@ -3,6 +3,11 @@
 Newest first. Releases: [GitHub releases](https://github.com/nandini7486/fincore/releases).
 Check counts below are as of each phase; they are history, not current totals.
 
+- **Phase 10d: one money path.**
+  - `payments.Idempotent` owns the idempotent transaction; the HTTP layer
+    only supplies the response format.
+  - The synthetic generator decides payments with `payments.Check`, the
+    same rule function as live payments, so no copy of the rules remains.
 - **Phase 10c: the reviews' remaining findings.**
   - **Login:** a per-IP attempt limit runs before password hashing.
   - **Migration 14:** account-type trigger, complete idempotency responses, no

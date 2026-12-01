@@ -206,18 +206,10 @@ func execute(ctx context.Context, tx pgx.Tx, r Request) (Payment, error) {
 		return Payment{}, ErrReceiverNotFound
 	}
 
-	// Business rules. Order matters only for which reason is
-	// reported when several apply.
-	var reason string
-	switch {
-	case sender.status != accounts.StatusActive || receiver.status != accounts.StatusActive:
-		reason = ReasonAccountInactive
-	case sender.currency != r.Currency || receiver.currency != r.Currency:
-		reason = ReasonCurrencyMismatch
-	case sender.typ == accounts.TypeUser && sender.balance < r.Amount:
-		// The treasury may go negative: its balance is the money issued.
-		reason = ReasonInsufficientFunds
-	}
+	reason := Check(
+		Side{Type: sender.typ, Status: sender.status, Currency: sender.currency, Balance: sender.balance},
+		Side{Type: receiver.typ, Status: receiver.status, Currency: receiver.currency, Balance: receiver.balance},
+		r.Amount, r.Currency)
 
 	p, err := insertPayment(ctx, tx, r, reason)
 	if err != nil {
@@ -237,6 +229,30 @@ func execute(ctx context.Context, tx pgx.Tx, r Request) (Payment, error) {
 		return Payment{}, MapDBError(err)
 	}
 	return p, nil
+}
+
+// Side is what the business rules need to know about one account.
+type Side struct {
+	Type, Status, Currency string
+	Balance                int64
+}
+
+// Check applies the business rules to a payment between two accounts whose
+// rows are locked, and returns the failure reason, or "" if the money may
+// move. It is the only copy of the rules: the synthetic history generator
+// calls it too. Order matters only for which reason is reported when
+// several apply.
+func Check(sender, receiver Side, amount int64, currency string) string {
+	switch {
+	case sender.Status != accounts.StatusActive || receiver.Status != accounts.StatusActive:
+		return ReasonAccountInactive
+	case sender.Currency != currency || receiver.Currency != currency:
+		return ReasonCurrencyMismatch
+	case sender.Type == accounts.TypeUser && sender.Balance < amount:
+		// The treasury may go negative: its balance is the money issued.
+		return ReasonInsufficientFunds
+	}
+	return ""
 }
 
 func insertPayment(ctx context.Context, tx pgx.Tx, r Request, reason string) (Payment, error) {
