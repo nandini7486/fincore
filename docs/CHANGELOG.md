@@ -3,6 +3,14 @@
 Newest first. Releases: [GitHub releases](https://github.com/nandini7486/fincore/releases).
 Check counts below are as of each phase; they are history, not current totals.
 
+- **Phase 11a: live notifications.**
+  - `GET /api/v1/notifications/stream` (Server-Sent Events), woken by
+    PostgreSQL LISTEN/NOTIFY.
+  - Delivery is at least once, resumes from `Last-Event-ID`, and re-checks
+    the token on every heartbeat.
+  - Streams are bounded per user and per instance, and end on shutdown.
+  - `GET /api/v1/accounts` lists your accounts.
+  - ADR 0014.
 - **Phase 10d: one money path.**
   - `payments.Idempotent` owns the idempotent transaction; the HTTP layer
     only supplies the response format.

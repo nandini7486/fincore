@@ -13,8 +13,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/nandini7486/fincore/backend/internal/auth"
 	"github.com/nandini7486/fincore/backend/internal/httpapi"
+	"github.com/nandini7486/fincore/backend/internal/notifications"
 	"github.com/nandini7486/fincore/backend/internal/platform/config"
 	"github.com/nandini7486/fincore/backend/internal/platform/db"
 	"github.com/nandini7486/fincore/backend/internal/platform/metrics"
@@ -79,14 +82,27 @@ func run() error {
 		slog.Warn("JWT_SIGNING_KEY not set: password login disabled; API tokens still work")
 	}
 
+	// Live notifications: one LISTEN connection wakes the streams.
+	hubCtx, stopHub := context.WithCancel(context.Background())
+	defer stopHub()
+	hub := notifications.NewHub()
+	go hub.Run(hubCtx, func(ctx context.Context) (*pgx.Conn, error) {
+		return pgx.ConnectConfig(ctx, pool.Config().ConnConfig.Copy())
+	})
+
 	srv := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           httpapi.NewRouter(httpapi.Deps{DB: pool, Metrics: metrics.NewHTTP(reg), Limits: limits(cfg.RateLimit), Signer: signer}),
+		Addr: cfg.HTTPAddr,
+		Handler: httpapi.NewRouter(httpapi.Deps{DB: pool, Metrics: metrics.NewHTTP(reg), Limits: limits(cfg.RateLimit),
+			Signer: signer, Stream: httpapi.DefaultStreamConfig(hub)}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+
+	// Streams never finish on their own: end them when shutdown starts, so
+	// Shutdown can wait for ordinary requests.
+	srv.RegisterOnShutdown(stopHub)
 
 	errCh := make(chan error, 1)
 	go func() {

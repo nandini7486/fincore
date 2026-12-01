@@ -144,6 +144,10 @@ with the same `Idempotency-Key` and expects a fresh `201`, charged once.
 | Worker dies mid-handler | `pg_terminate_backend` during the handler | handler's write and the processed mark both rolled back; no failure recorded; redelivered exactly once |
 | Event redelivered | `processed_at` reset to NULL, twice | still exactly one notification (`UNIQUE (event_id)`) |
 | Handler fails / panics / unknown event type | test handlers | writes rolled back via savepoint; `attempts`, `last_error`, backoff recorded; other events still delivered |
+| Notification commits after a newer one was streamed | two transactions, the earlier-stamped one committed last | both delivered, neither twice on one stream |
+| Notification listener connection killed | `pg_terminate_backend` on the LISTEN session | hub reconnects; the next notification still arrives |
+| Token revoked while a stream is open | logout-all | `event: end` (reauthenticate) at the next heartbeat; stream closed |
+| Stream open past the server's read and write timeouts | 300 ms timeouts, stream held 700 ms | still delivering (per-write deadlines) |
 | **Graceful shutdown** (`SIGTERM`) mid-payment | real binary, `SIGTERM` while the payment waits on a lock | new connections refused at once; the in-flight payment commits (`201`); exit code 0 |
 
 ## How we know the tests work
@@ -171,6 +175,7 @@ code on purpose and confirming they fail (mutation testing):
 | Synthetic generator: each payment rule broken, reordered or off by one; loader without its emptiness guard, lock, treasury update or in-transaction reconcile (17) | rule oracle, differential replay, load tests: 17 of 17 ([ADR 0012](decisions/0012-synthetic-payment-history.md)) |
 | Account profile: percentiles, window edges, new-counterparty rule, sums, sign, ID strictness, admin check (17) | independent-computation tests: 17 of 17 |
 | Anomaly detection: look-ahead, 10-minute/3-hour edges, payee and inbound rules, night rule, subsample size, noisy feature, reversed ranking, truncation, inclusive `to`, Unicode `limit`, admin check (18) | feature unit tests, ground-truth quality test, endpoint tests: 18 of 18 ([ADR 0013](decisions/0013-anomaly-detection.md)) |
+| Notification stream: no overlap window, no per-write deadline, no re-auth on heartbeat, no NOTIFY, no user filter, no per-user limit, no de-duplication, shutdown ignored (8) | stream tests: 8 of 8 ([ADR 0014](decisions/0014-live-notifications-over-sse.md)) |
 
 One lesson is recorded in [ADR 0003](decisions/0003-idempotency-claim-inside-the-transaction.md):
 a concurrency test that relies on random timing caught the naive idempotency
@@ -184,3 +189,11 @@ the exact balance.
 The competing-workers test was first written the hopeful way and still passed
 with `SKIP LOCKED` removed; it now holds every worker at a barrier until all of
 them have an event at once, which only `SKIP LOCKED` makes possible.
+Phase 11a added two more:
+- **A delivery test that passed for the wrong reason.** The live-delivery test
+  first ran with a 200 ms heartbeat, so it passed even with the NOTIFY signal
+  removed, because the heartbeat re-read found the notification anyway. It
+  now uses a 10 s heartbeat and must deliver within 1 s.
+- **Line that did nothing.** One mutation survived because the line it
+  changed did nothing: Go's HTTP server already clears the read deadline
+  while a handler runs. That line was deleted.

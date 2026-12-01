@@ -81,6 +81,27 @@ func createAccount(p Pool) http.HandlerFunc {
 	}
 }
 
+type accountsResponse struct {
+	Accounts []accountResponse `json:"accounts"`
+}
+
+// listAccounts handles GET /api/v1/accounts: the caller's own accounts.
+func listAccounts(p Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, _ := auth.FromContext(r.Context())
+		list, err := accounts.ListForOwner(r.Context(), p, id.UserID)
+		if err != nil {
+			httpx.WriteInternalError(w, r, err)
+			return
+		}
+		resp := accountsResponse{Accounts: make([]accountResponse, 0, len(list))}
+		for _, a := range list {
+			resp.Accounts = append(resp.Accounts, toAccountResponse(a))
+		}
+		httpx.WriteJSON(w, http.StatusOK, resp)
+	}
+}
+
 // getAccount handles GET /api/v1/accounts/{accountID}. Only the owner may
 // see an account. A malformed ID, a missing account and someone else's
 // account all get the same 404, so callers cannot discover which account

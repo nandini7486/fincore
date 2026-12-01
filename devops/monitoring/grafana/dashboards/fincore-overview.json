@@ -624,7 +624,7 @@
     {
       "type": "timeseries",
       "title": "In-flight requests",
-      "description": "",
+      "description": "Open notification streams (Server-Sent Events) are long-lived requests; they are excluded from the latency histogram.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -640,6 +640,11 @@
           "refId": "A",
           "expr": "fincore_http_requests_in_flight{job=\"fincore-api\"}",
           "legendFormat": "in flight"
+        },
+        {
+          "refId": "B",
+          "expr": "fincore_notification_streams{job=\"fincore-api\"}",
+          "legendFormat": "of which notification streams"
         }
       ],
       "fieldConfig": {

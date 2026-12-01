@@ -182,6 +182,25 @@ req GET /api/v1/notifications ""; expect "notifications without token -> 401" 40
 pending=$(psql "$DATABASE_URL" -Atc "SELECT count(*) FROM outbox_events WHERE processed_at IS NULL")
 if [ "$pending" = 0 ]; then pass "no undelivered outbox events"; else fail "$pending outbox events still pending"; fi
 
+echo "== live notifications (Server-Sent Events)"
+# The Go tests cover streams outliving the server's timeouts; here the real
+# binaries deliver one notification end to end.
+curl -sN --max-time 6 -H "Authorization: Bearer $BOB" "$BASE/api/v1/notifications/stream" >"$WORK/stream" 2>/dev/null &
+STREAM_PID=$!
+sleep 1
+req POST /api/v1/payments "$ALICE" "{\"sender_account_id\":\"$A\",\"receiver_account_id\":\"$B\",\"amount\":\"7.25\",\"currency\":\"INR\"}" "$(uuidgen)"
+expect "payment while bob's stream is open" 201
+for _ in $(seq 1 40); do grep -q '₹7.25' "$WORK/stream" && break; sleep 0.1; done
+if grep -q '^event: notification' "$WORK/stream" && grep -q 'You received ₹7.25 from Alice.' "$WORK/stream"; then
+  pass "bob's open stream received the 7.25 notification live"
+else
+  fail "no live notification on the stream: $(head -c 300 "$WORK/stream")"
+fi
+kill "$STREAM_PID" 2>/dev/null; wait "$STREAM_PID" 2>/dev/null || true
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/v1/notifications/stream")
+if [ "$CODE" = 401 ]; then pass "stream without token -> 401"; else fail "stream without token -> $CODE"; fi
+req GET /api/v1/accounts "$ALICE"; expect "GET /accounts lists alice's account" 200 '.accounts[0].account_id' "$A"
+
 echo "== password login and sessions"
 if printf 'short\n' | "$WORK/fincorectl" user set-password -email bob@smoke.test >/dev/null 2>&1; then
   fail "fincorectl accepted a weak password"
