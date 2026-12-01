@@ -1,8 +1,7 @@
 // Package payments moves money between accounts: user-to-user transfers
-// (FR-01 to FR-05) and treasury top-ups (FR-10).
+// and treasury top-ups.
 //
-// Every money movement follows one path, inside one database transaction
-// (Blueprint §6.1, NFR-02, NFR-03):
+// Every money movement follows one path, inside one database transaction:
 //
 //  1. Lock both account rows in one statement, in ID order.
 //  2. Check the business rules while the locks are held.
@@ -13,7 +12,7 @@
 //  6. Write the payment.create / topup.create audit record.
 //
 // The caller commits, so all of it becomes visible together or not at all.
-// Idempotency (Phase 3) wraps this path; see package idempotency.
+// Idempotency wraps this path; see package idempotency.
 package payments
 
 import (
@@ -40,7 +39,7 @@ const (
 	TopUp    Type = "TOPUP"
 )
 
-// Failure reasons stored on FAILED payments (FR-08).
+// Failure reasons stored on FAILED payments.
 const (
 	ReasonInsufficientFunds = "INSUFFICIENT_FUNDS"
 	ReasonAccountInactive   = "ACCOUNT_INACTIVE"
@@ -96,7 +95,7 @@ type Payment struct {
 	CreatedAt     time.Time
 }
 
-// Timeouts for money-moving transactions (NFR-02). A request that cannot
+// Timeouts for money-moving transactions. A request that cannot
 // get its locks quickly fails with ErrBusy instead of queueing forever.
 const (
 	lockTimeout      = "2s"
@@ -207,7 +206,7 @@ func execute(ctx context.Context, tx pgx.Tx, r Request) (Payment, error) {
 		return Payment{}, ErrReceiverNotFound
 	}
 
-	// Business rules (FR-02, FR-03). Order matters only for which reason is
+	// Business rules. Order matters only for which reason is
 	// reported when several apply.
 	var reason string
 	switch {

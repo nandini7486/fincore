@@ -11,7 +11,7 @@ import (
 )
 
 // Every successful money movement writes exactly one outbox event in the
-// same transaction; failed payments write none (Blueprint §8.5).
+// same transaction; failed payments write none.
 func TestSuccessfulPaymentsWriteExactlyOneEvent(t *testing.T) {
 	f := setup(t)
 	alice := f.user("alice@example.com", auth.RoleUser)

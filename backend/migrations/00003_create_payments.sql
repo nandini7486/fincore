@@ -20,7 +20,7 @@ CREATE TABLE payments (
         CHECK ((status = 'FAILED') = (failure_reason IS NOT NULL))
 );
 
--- Account history (FR-07): one keyset index per side, merged with UNION ALL.
+-- Account history: one keyset index per side, merged with UNION ALL.
 CREATE INDEX payments_sender_history_idx
     ON payments (sender_account_id, created_at DESC, id DESC);
 CREATE INDEX payments_receiver_history_idx

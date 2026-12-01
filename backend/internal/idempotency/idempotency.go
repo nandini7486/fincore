@@ -1,5 +1,4 @@
-// Package idempotency makes money-moving requests safe to retry (NFR-01,
-// Blueprint §6.3).
+// Package idempotency makes money-moving requests safe to retry.
 //
 // A client sends the same Idempotency-Key with every retry of one logical
 // request. The first request to claim the key does the work; any later

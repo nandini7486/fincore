@@ -20,7 +20,7 @@ func WriteJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// ErrorBody is the standard error envelope (Blueprint §7).
+// ErrorBody is the standard error envelope.
 type ErrorBody struct {
 	Error ErrorDetail `json:"error"`
 }

@@ -1,5 +1,5 @@
 -- +goose Up
--- Phase 7b: password login, JWT access tokens, rotating refresh tokens
+-- Password login, JWT access tokens, rotating refresh tokens
 -- (ADR 0007).
 
 -- argon2id hash in PHC string form ($argon2id$v=19$m=...,t=...,p=...$salt$hash).

@@ -66,7 +66,7 @@ func (m *moneyEnv) owner(t *testing.T, sql string) {
 }
 
 // If any write inside the payment transaction fails, nothing may be
-// committed: not the payment, not half the ledger, not the key (NFR-03).
+// committed: not the payment, not half the ledger, not the key.
 // The failure is injected by revoking one privilege from the app's role.
 func TestWriteFailureInsidePaymentRollsBackEverything(t *testing.T) {
 	for _, tc := range []struct{ name, table string }{

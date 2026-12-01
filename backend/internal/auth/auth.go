@@ -1,6 +1,6 @@
-// Package auth implements FinCore's minimal V1 bearer-token authentication
-// (Blueprint §16 #9). Tokens are random secrets shown once at creation;
-// only their SHA-256 hash is stored.
+// Package auth authenticates requests: operator-issued API tokens (random
+// secrets shown once; only their SHA-256 hash is stored), password login with
+// JWT access tokens and rotating refresh tokens, and role checks.
 package auth
 
 import (
@@ -27,7 +27,7 @@ const (
 func (r Role) Valid() bool { return r == RoleUser || r == RoleAdmin }
 
 // Identity is the authenticated caller. It is always derived from the
-// token, never from request fields (NFR-05).
+// token, never from request fields.
 type Identity struct {
 	UserID string `json:"user_id"`
 	Name   string `json:"name"`

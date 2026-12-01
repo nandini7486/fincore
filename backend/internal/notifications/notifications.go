@@ -1,6 +1,5 @@
-// Package notifications turns outbox events into in-app notifications
-// (Blueprint §8.6). In V1 the receiver of money gets a message such as
-// "You received ₹2,000.00 from Alice."
+// Package notifications turns outbox events into in-app notifications: the
+// receiver of money gets a message such as "You received ₹2,000.00 from Alice."
 package notifications
 
 import (

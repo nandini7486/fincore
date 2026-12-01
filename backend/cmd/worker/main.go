@@ -1,6 +1,6 @@
 // Command worker delivers outbox events and runs housekeeping jobs.
 //
-// It polls outbox_events (Blueprint §8.5), turning payment.succeeded and
+// It polls outbox_events, turning payment.succeeded and
 // topup.succeeded events into in-app notifications, and periodically deletes
 // expired idempotency records. Several workers can run at once: events are
 // claimed with FOR UPDATE SKIP LOCKED.

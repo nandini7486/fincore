@@ -31,7 +31,19 @@ def test_every_write_is_refused(database: dict[str, str], sql: str) -> None:
     with psycopg.connect(database["ai"]) as conn, pytest.raises(psycopg.Error) as e:
         conn.execute(sql)
     # read-only transaction, or no privilege: either way nothing is written
-    assert e.value.sqlstate in {"25006", "42501", "42P01"}, (sql, e.value.sqlstate, str(e.value))
+    assert e.value.sqlstate in {"25006", "42501"}, (sql, e.value.sqlstate, str(e.value))
+
+
+@pytest.mark.parametrize("sql", WRITES)
+def test_privileges_alone_refuse_every_write(database: dict[str, str], sql: str) -> None:
+    """With read-only transactions switched off, the role's privileges still
+    refuse every write, temporary tables included."""
+    with psycopg.connect(database["ai"]) as conn:
+        conn.execute("SET default_transaction_read_only = off")
+        conn.commit()
+        conn.execute("BEGIN READ WRITE")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute(sql)
 
 
 def test_writes_are_refused_even_with_read_only_switched_off(database: dict[str, str]) -> None:

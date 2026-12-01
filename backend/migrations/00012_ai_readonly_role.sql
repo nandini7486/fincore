@@ -1,5 +1,5 @@
 -- +goose Up
--- Phase 9 (ADR 0011): the AI service's read-only access.
+-- The AI service's read-only access (ADR 0011).
 --
 -- fincore_ai is a NOLOGIN group role. It gets SELECT on three views and
 -- nothing else: no table grants, no writes anywhere. The views run with

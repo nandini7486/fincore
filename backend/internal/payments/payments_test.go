@@ -114,7 +114,7 @@ func (f *fixture) count(sql string, args ...any) int {
 	return n
 }
 
-// assertInvariants runs the real reconciler (NFR-03) after every test, so
+// assertInvariants runs the real reconciler after every test, so
 // the payment tests and fincorectl reconcile share one definition of
 // "the books balance".
 func (f *fixture) assertInvariants() {
@@ -257,7 +257,7 @@ func TestOnlyValidAccountsCanTakePart(t *testing.T) {
 }
 
 // Many simultaneous payments from one account must never overdraw it: the
-// balance check runs while the row is locked (NFR-02).
+// balance check runs while the row is locked.
 func TestConcurrentTransfersNeverOverdraw(t *testing.T) {
 	f := setup(t)
 	alice := f.user("alice@example.com", auth.RoleUser)

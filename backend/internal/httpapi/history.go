@@ -19,7 +19,7 @@ const (
 	maxHistoryLimit     = 100
 )
 
-// getPayment handles GET /api/v1/payments/{paymentID} (FR-06). Visible to
+// getPayment handles GET /api/v1/payments/{paymentID}. Visible to
 // the owner of the sender or receiver account; everyone else gets the same
 // 404 as for a payment that does not exist.
 func getPayment(p Pool) http.HandlerFunc {
@@ -57,7 +57,7 @@ type historyResponse struct {
 	NextCursor *string `json:"next_cursor"`
 }
 
-// accountPayments handles GET /api/v1/accounts/{accountID}/payments (FR-07):
+// accountPayments handles GET /api/v1/accounts/{accountID}/payments:
 // payments sent or received by the account, newest first, with keyset
 // pagination. Owner only.
 func accountPayments(p Pool) http.HandlerFunc {

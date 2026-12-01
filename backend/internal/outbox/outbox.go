@@ -1,4 +1,4 @@
-// Package outbox implements the transactional outbox (Blueprint §8.5).
+// Package outbox implements the transactional outbox.
 //
 // The problem it solves: after a payment commits, other things must happen
 // (notify the receiver; later webhooks, emails, the AI service). Doing them

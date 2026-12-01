@@ -11,7 +11,7 @@ CREATE TABLE idempotency_records (
     created_at      timestamptz NOT NULL DEFAULT now(),
     expires_at      timestamptz NOT NULL DEFAULT now() + interval '24 hours',
 
-    -- This key is what makes the in-transaction claim safe (Blueprint §6.3).
+    -- This key is what makes the in-transaction claim safe.
     PRIMARY KEY (user_id, key)
 );
 
