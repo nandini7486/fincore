@@ -11,46 +11,20 @@
 # Uses its own Compose project and ports, and deletes its data on exit.
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+. "$(dirname "$0")/lib.sh"
 export COMPOSE_PROJECT_NAME=fincore-check
 export POSTGRES_PORT=${CHECK_POSTGRES_PORT:-55499} API_PORT=${CHECK_API_PORT:-18280}
 export API_METRICS_PORT=${CHECK_API_METRICS_PORT:-19290} WORKER_METRICS_PORT=${CHECK_WORKER_METRICS_PORT:-19291}
 export FINCORE_VERSION=${FINCORE_VERSION:-compose-check}
 BASE="http://127.0.0.1:$API_PORT"
-dc() { docker compose -f "$ROOT/devops/docker-compose.yml" "$@"; }
-WORK=$(mktemp -d)
+LOG_SERVICES="api worker migrate"
+compose_setup
 
-cleanup() {
-  if [ "$FAIL" -gt 0 ]; then dc logs --no-color --tail 50 api worker migrate >&2 || true; fi
-  dc --profile tools down -v --remove-orphans >/dev/null 2>&1 || true
-  rm -rf "$WORK"
-}
-PASS=0
-FAIL=0
-trap cleanup EXIT
-pass() { PASS=$((PASS + 1)); printf '  ok    %s\n' "$1"; }
-fail() { FAIL=$((FAIL + 1)); printf '  FAIL  %s\n' "$1"; }
-check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
-
-# req METHOD PATH TOKEN [BODY] [IDEMPOTENCY_KEY] -> sets CODE, BODY
-req() {
-  local args=(-s -X "$1" -o "$WORK/body" -w '%{http_code}')
-  [ -n "${3:-}" ] && args+=(-H "Authorization: Bearer $3")
-  [ -n "${5:-}" ] && args+=(-H "Idempotency-Key: $5")
-  [ -n "${4:-}" ] && args+=(-H 'Content-Type: application/json' -d "$4")
-  CODE=$(curl "${args[@]}" "$BASE$2" || echo 000)
-  BODY=$(cat "$WORK/body" 2>/dev/null || true)
-}
 # metric PORT SERIES -> the value of that exact series (comment lines skipped)
 metric() { curl -s "http://127.0.0.1:$1/metrics" | grep -v '^#' | grep -F -- "$2 " | awk '{print $NF}' | head -1 || true; }
-token() { dc run --rm -T fincorectl user create -name "$1" -email "$2" -role "$3" 2>/dev/null | sed -n 's/^API token: //p'; }
 
 echo "== build and start ($FINCORE_VERSION)"
-dc --profile tools down -v --remove-orphans >/dev/null 2>&1 || true
-dc build --quiet
-JWT_SIGNING_KEY=$(docker run --rm --entrypoint /app/fincorectl "fincore:$FINCORE_VERSION" jwt-key generate)
-export JWT_SIGNING_KEY
-dc up -d --wait --wait-timeout 120 postgres api worker
+compose_start 120 postgres api worker
 
 echo "== containers"
 check "migrate ran once and exited 0" '[ "$(docker inspect -f "{{.State.ExitCode}}" "$(dc ps -aq migrate)")" = 0 ]'
@@ -66,12 +40,18 @@ echo "== least-privilege database login"
 DB_LOGIN=fincore_api
 psql_app() { dc exec -T postgres psql -U "$DB_LOGIN" -d fincore -tAc "$1" 2>&1 || true; }
 check "app login is not the table owner" '[ "$(psql_app "SELECT tableowner = current_user FROM pg_tables WHERE tablename = '"'"'payments'"'"'")" = f ]'
-# Checks grep captured output, never "producer | grep -q": under pipefail an
-# early-exiting grep makes the producer fail with SIGPIPE, which can flip the
-# result (a "! ... | grep -q" check passed even on a match).
 check "app login cannot DELETE ledger entries" 'grep -q "permission denied" <<<"$(psql_app "DELETE FROM ledger_entries")"'
 check "app login cannot UPDATE audit log" 'grep -q "permission denied" <<<"$(psql_app "UPDATE audit_log SET action = action")"'
 check "app login cannot DROP tables" 'grep -q "must be owner" <<<"$(psql_app "DROP TABLE payments")"'
+# The worker has its own login. Its sessions are found by the container's
+# address, so this checks what the worker really connects as.
+WORKER_IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(dc ps -q worker)")
+worker_logins() { owner_sql "SELECT string_agg(DISTINCT usename, ',') FROM pg_stat_activity WHERE client_addr = '$WORKER_IP'"; }
+check "worker connects as its own login (fincore_worker)" 'until_ok 20 "[ \"\$(worker_logins)\" = fincore_worker ]"'
+WROLE=$(owner_sql "SELECT rolsuper, pg_has_role(oid, 'fincore_app', 'MEMBER') FROM pg_roles WHERE rolname = 'fincore_worker'")
+WOWNS=$(owner_sql "SELECT count(*) FROM pg_shdepend d JOIN pg_roles r ON d.refobjid = r.oid WHERE r.rolname = 'fincore_worker' AND d.deptype = 'o'")
+check "worker login is not a superuser, and is a member of fincore_app" '[ "$WROLE" = "f|t" ]'
+check "worker login owns nothing" '[ "$WOWNS" = 0 ]'
 
 echo "== API through the published port"
 req GET /healthz ""; check "healthz 200" '[ "$CODE" = 200 ]'
@@ -79,9 +59,9 @@ req GET /readyz ""; check "readyz 200 (database reachable as app login)" '[ "$CO
 req GET /metrics ""; check "/metrics NOT on the public port" '[ "$CODE" = 404 ]'
 req GET /api/v1/me ""; check "no token -> 401" '[ "$CODE" = 401 ]'
 
-ADMIN=$(token Admin admin@compose.test ADMIN)
-ALICE=$(token Alice alice@compose.test USER)
-BOB=$(token Bob bob@compose.test USER)
+ADMIN=$(api_token Admin admin@compose.test ADMIN)
+ALICE=$(api_token Alice alice@compose.test USER)
+BOB=$(api_token Bob bob@compose.test USER)
 check "fincorectl creates users as the app login" '[ -n "$ADMIN" ] && [ -n "$ALICE" ] && [ -n "$BOB" ]'
 
 req POST /api/v1/accounts "$ALICE"; A=$(jq -r .account_id <<<"$BODY")
@@ -118,7 +98,7 @@ check "api restarts and is ready" '[ "$CODE" = 200 ]'
 req GET "/api/v1/accounts/$A" "$ALICE"; check "data survived the restart" '[ "$(jq -r .balance <<<"$BODY")" = 380.00 ]'
 
 echo "== password login in the deployed stack"
-check "fincorectl sets a password (stdin) as the app login" 'printf "compose check password 123\n" | dc run --rm -T fincorectl user set-password -email alice@compose.test >/dev/null 2>&1'
+check "fincorectl sets a password (stdin) as the app login" 'set_password alice@compose.test "compose check password 123"'
 req POST /api/v1/auth/login "" '{"email":"alice@compose.test","password":"compose check password 123"}'
 check "login returns tokens" '[ "$CODE" = 200 ] && [ "$(jq -r .token_type <<<"$BODY")" = Bearer ]'
 ACCESS=$(jq -r .access_token <<<"$BODY")
@@ -132,10 +112,10 @@ req POST /api/v1/auth/login "" '{"email":"alice@compose.test","password":"compos
 check "while throttled even the right password gets 429" '[ "$CODE" = 429 ]'
 
 echo "== rate limiting in the deployed stack"
-AUDIT0=$(dc exec -T postgres psql -U fincore -d fincore -tAc "SELECT count(*) FROM audit_log WHERE action = 'auth.failure'")
+AUDIT0=$(owner_sql "SELECT count(*) FROM audit_log WHERE action = 'auth.failure'")
 codes=""
 for _ in $(seq 1 40); do req GET /api/v1/me "fct_forged_$RANDOM"; codes="$codes $CODE"; done
-AUDIT1=$(dc exec -T postgres psql -U fincore -d fincore -tAc "SELECT count(*) FROM audit_log WHERE action = 'auth.failure'")
+AUDIT1=$(owner_sql "SELECT count(*) FROM audit_log WHERE action = 'auth.failure'")
 check "bad tokens turn into 429 after the burst" 'grep -q 429 <<<"$codes"'
 check "audit log stops growing once limited ($((AUDIT1 - AUDIT0)) rows for 40 bad tokens)" '[ $((AUDIT1 - AUDIT0)) -le 20 ]'
 req GET /api/v1/me "$ALICE"; check "a valid token from the same client still works" '[ "$CODE" = 200 ]'
@@ -174,6 +154,4 @@ LOGS=$(dc logs --no-color api worker 2>&1)
 check "api and worker logs readable" 'grep -q "\"level\":\"INFO\"" <<<"$LOGS"'
 check "no bearer token in api or worker logs" '! grep -q "fct_" <<<"$LOGS"'
 
-echo
-echo "compose-check: $PASS passed, $FAIL failed"
-[ "$FAIL" -eq 0 ]
+finish compose-check

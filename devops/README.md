@@ -2,19 +2,18 @@
 
 Everything needed to run and operate FinCore locally.
 
-| Path | Purpose | Since |
-|---|---|---|
-| `docker-compose.yml` | Full local stack: PostgreSQL, migrate, API, worker, fincorectl | Phase 0 (DB), Phase 6 (app) |
-| `.env.example` | Template for `devops/.env` (git-ignored) | Phase 0 |
-| `docker/Dockerfile` | Multi-stage build: one distroless, non-root image with all four binaries | Phase 6 |
-| `docker/postgres-init/` | First-boot script: the least-privilege database login | Phase 6 |
-| `scripts/smoke.sh` | End-to-end gate: real binaries over HTTP | Phase 2 |
-| `scripts/compose-check.sh` | Deployment gate: the Compose stack checked as an operator would | Phase 6 |
-| `scripts/gate.sh` | The phase gate: static checks, tests, migrations, smoke, compose check | Phase 6 |
-| `scripts/loadtest.sh`, `loadtest.js`, `loadtest_report.py` | k6 load test and its report ([results](../docs/performance/README.md)) | Phase 6 |
-| `monitoring/` | Prometheus, Alertmanager, Grafana: rules, tests, dashboards, runbook ([README](monitoring/README.md)) | Phase 8 |
-| `scripts/ai-check.sh` | AI service with the Go API in containers (cross-service login, read-only, outage) | Phase 9 |
-| `scripts/monitoring-lint.sh`, `monitoring-check.sh` | Monitoring: static checks; live stack with real alerts end to end | Phase 8 |
+| Path | Purpose |
+|---|---|
+| `docker-compose.yml` | Local stack: PostgreSQL, migrate, API, worker, fincorectl; opt-in `monitoring` and `ai` profiles |
+| `.env.example` | Template for `devops/.env` (git-ignored) |
+| `docker/Dockerfile` | One distroless, non-root image with all four Go binaries |
+| `docker/postgres-init/` | First-boot script: the least-privilege database logins |
+| `monitoring/` | Prometheus, Alertmanager, Grafana: rules, tests, dashboards, runbook ([README](monitoring/README.md)) |
+| `scripts/gate.sh` | The phase gate: everything CI runs, in order ([TESTING](../docs/TESTING.md)) |
+| `scripts/smoke.sh` | Real binaries over HTTP on a fresh database |
+| `scripts/compose-check.sh`, `ai-check.sh`, `monitoring-check.sh` | The Compose stack checked as an operator would; shared helpers in `scripts/lib.sh` |
+| `scripts/monitoring-lint.sh` | Static monitoring checks (generated files, promtool, amtool) |
+| `scripts/loadtest.sh` | k6 load test and its report ([results](../docs/performance/README.md)) |
 
 CI lives in [`/.github/workflows`](../.github/workflows) at the repository root,
 because GitHub only reads workflows from there.
@@ -38,14 +37,17 @@ postgres (healthy) ──► migrate (runs once, exit 0 required) ──► api 
 If a migration fails, the API and worker never start against a half-migrated
 schema.
 
-> **Volume from before Phase 6?** The `fincore_api` login is created only when
-> the database volume is first initialised. Recreate it with
-> `docker compose -f devops/docker-compose.yml down -v` (deletes local data).
+> **Older volume?** The database logins are created only when the volume is
+> first initialised. If the worker cannot log in as `fincore_worker`, recreate
+> the volume with `docker compose -f devops/docker-compose.yml down -v`
+> (deletes local data), or create the login by hand as in
+> `docker/postgres-init/01-app-login-role.sh`.
 
 | Service | Port (127.0.0.1 only) | Database login |
 |---|---|---|
 | `api` | `8080` API, `9090` `/metrics` | `fincore_api` (member of `fincore_app`) |
-| `worker` | `9091` `/metrics` | `fincore_api` |
+| `worker` | `9091` `/metrics` | `fincore_worker` (member of `fincore_app`) |
+| `ai` (profile `ai`) | `8090` API, `9094` `/metrics` | `fincore_ai_login` (member of `fincore_ai`, read-only) |
 | `migrate` | — (exits) | `fincore` (schema owner) |
 | `postgres` | `5432` | — |
 
@@ -73,12 +75,17 @@ docker build -f devops/docker/Dockerfile --build-arg VERSION=v1.0.0 -t fincore:v
 ## Least-privilege database login
 
 The API and worker never connect as the schema owner. On the volume's first
-start, `docker/postgres-init/01-app-login-role.sh` creates `fincore_api`, a
-login with no privileges of its own, and makes it a member of `fincore_app`,
-whose grants come from migration `00008`. So the running application
-**cannot** `DELETE` or `UPDATE` ledger entries or audit records, or change
-the schema. `compose-check.sh` verifies each of these; the checks were also
-run against the owner login to confirm they fail when the rule is broken.
+start, `docker/postgres-init/01-app-login-role.sh` creates two logins with no
+privileges of their own, `fincore_api` (API and fincorectl) and
+`fincore_worker`, both members of `fincore_app`, whose grants come from the
+migrations. So the running application **cannot** `DELETE` or `UPDATE` ledger
+entries or audit records, or change the schema.
+
+The worker has its own login so its sessions show up as its own in
+`pg_stat_activity`, and it can be given its own connection limit or password
+rotation without touching the API. `compose-check.sh` verifies all of this,
+including that the worker really connects as `fincore_worker`, is not a
+superuser and owns nothing.
 
 ## Metrics
 
@@ -106,10 +113,67 @@ or `405`).
 devops/scripts/compose-check.sh
 ```
 
-Builds the image, starts its own Compose project on separate ports, runs 50
-checks (containers, privileges, API, metrics, rate limiting, reconcile,
-graceful stop and restart, and stopping PostgreSQL under the running stack)
-and deletes everything on exit. CI runs it on every push.
+Builds the image, starts its own Compose project on separate ports, checks
+containers, database privileges, the API, metrics, rate limiting, reconcile,
+graceful stop and restart, and stopping PostgreSQL under the running stack,
+then deletes everything on exit. CI runs it on every push.
+
+## Backups and restore
+
+What must be backed up:
+
+| What | Why | How |
+|---|---|---|
+| The PostgreSQL database | Every balance, ledger entry, payment and audit record | `pg_dump` (below) |
+| `JWT_SIGNING_KEY` | Without it every issued access token stops verifying, and the AI service's `JWT_PUBLIC_KEY` must be re-derived | A secrets manager, never next to the dump |
+| Database login passwords (`.env` values) | The restored database still expects them | The same secrets manager |
+
+Prometheus and Grafana data are rebuildable and not backed up; dashboards and
+rules are in git.
+
+Back up the Compose database (a consistent snapshot, the server keeps running):
+
+```sh
+docker compose -f devops/docker-compose.yml exec -T postgres \
+  pg_dump -U fincore -d fincore -Fc > fincore-$(date -u +%Y%m%dT%H%M%SZ).dump
+```
+
+Restore into a fresh volume (roles are cluster-wide and not in the dump; the
+init script recreates them on first start):
+
+```sh
+docker compose -f devops/docker-compose.yml down -v
+docker compose -f devops/docker-compose.yml up -d --wait postgres
+docker compose -f devops/docker-compose.yml exec -T postgres \
+  pg_restore -U fincore -d fincore --clean --if-exists --exit-on-error < fincore-<stamp>.dump
+docker compose -f devops/docker-compose.yml up -d --wait     # migrate is a no-op, then api + worker
+docker compose -f devops/docker-compose.yml run --rm fincorectl reconcile
+```
+
+**Restore drill** (do it before you need it): restore the latest dump into a
+scratch Compose project (`COMPOSE_PROJECT_NAME=fincore-drill` with other
+ports), then check that `fincorectl reconcile` prints `OK`, `migrate status`
+shows no pending migrations, a known account's balance and its latest
+payments match production, and a login with a known user works with the
+backed-up `JWT_SIGNING_KEY`. A backup that has never been restored is not a
+backup.
+
+## Data retention and PII
+
+`audit_log` is append-only by design (a trigger rejects `UPDATE`, `DELETE`
+and `TRUNCATE`), so it keeps client IP addresses and user IDs, which link to
+names and emails in `users`, forever. That is the point of an audit trail,
+and fine for a simulation. A real deployment would need a stated policy:
+
+- **Keep** audit records for the regulatory period (for Indian payment
+  systems, several years), then archive them to write-once storage and drop
+  whole monthly partitions, rather than deleting rows.
+- **Minimise** what is stored: truncate IP addresses (e.g. a /24 or /64) after
+  a short window if fraud work does not need them.
+- **Erasure requests** are met by pseudonymising the `users` row (name, email),
+  not by editing the audit log; the audit record keeps the user ID only.
+- Dumps contain the same personal data: encrypt them and expire them on the
+  same schedule.
 
 ## Stop / reset
 

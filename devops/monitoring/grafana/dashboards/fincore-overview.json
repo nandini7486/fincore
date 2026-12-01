@@ -1007,7 +1007,7 @@
     {
       "type": "timeseries",
       "title": "Requests refused by rate limits",
-      "description": "auth_failure (bad tokens per IP), login_account (password attempts per account), user, money_write. ADR 0006/0008.",
+      "description": "auth_failure (bad tokens per IP), login_account (password attempts per account), login_ip (password attempts per IP, before hashing), user, money_write. ADR 0006/0008.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

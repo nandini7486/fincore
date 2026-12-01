@@ -139,7 +139,7 @@ groups:
   - name: fincore-security
     rules:
       - alert: FinCoreCredentialAttack
-        expr: sum(rate(fincore_rate_limited_total{limit=~"auth_failure|login_account"}[5m])) > 0.2
+        expr: sum(rate(fincore_rate_limited_total{limit=~"auth_failure|login_account|login_ip"}[5m])) > 0.2
         for: 10m
         labels: {severity: warning}
         annotations:

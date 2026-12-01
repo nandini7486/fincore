@@ -95,7 +95,7 @@ y += 8
 
 row("Security")
 ts("Requests refused by rate limits", [("sum by (limit) (rate(fincore_rate_limited_total[1m]))", "{{limit}}")], "reqps", w=12,
-   desc="auth_failure (bad tokens per IP), login_account (password attempts per account), user, money_write. ADR 0006/0008.")
+   desc="auth_failure (bad tokens per IP), login_account (password attempts per account), login_ip (password attempts per IP, before hashing), user, money_write. ADR 0006/0008.")
 ts("401 Unauthenticated", [(f'sum by (route) (rate(fincore_http_requests_total{{{API},status="401"}}[1m]))', "{{route}}")], "reqps", w=12, x=12)
 y += 8
 
