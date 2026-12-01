@@ -18,3 +18,9 @@ Thumbs.db
 
 # Python bytecode from devops/scripts
 __pycache__/
+
+# Python (ai-service)
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/

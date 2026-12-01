@@ -1,0 +1,75 @@
+# FinCore AI service
+
+A separate Python service (FastAPI) for **advisory, read-only** analytics over
+FinCore's payment data. Phase 9, [ADR 0011](../docs/decisions/0011-ai-service-read-only.md).
+
+> The Go payment service is the only authority on balances and payment
+> state. This service cannot debit, credit, approve, reject or refund. Its
+> database role cannot write at all.
+
+## Endpoints
+
+| Method | Path | Auth | Returns |
+|---|---|---|---|
+| `GET` | `/healthz` | none | Process alive |
+| `GET` | `/readyz` | none | Database reachable |
+| `GET` | `/v1/analytics/failures?from=&to=&bucket=hour\|day` | FinCore access token, **ADMIN** | FAILED payments by reason and time, with zero-filled buckets |
+
+`from` and `to` are ISO 8601 with a time zone; the default is the last 7 days.
+The window may be at most 92 days, and hourly buckets at most 7 days. Unknown
+or repeated parameters are refused. Amounts are decimal strings.
+
+```json
+{"from": "...", "to": "...", "bucket": "day", "payments": 7, "failed": 5, "failure_rate": 0.7143,
+ "by_reason": [{"reason": "INSUFFICIENT_FUNDS", "count": 3, "amount": "37.50", "share_of_failures": 0.6}],
+ "series": [{"start": "2026-03-01T00:00:00+00:00", "payments": 4, "failed": 3, "by_reason": {"INSUFFICIENT_FUNDS": 2}}]}
+```
+
+## Authentication
+
+Log in on the Go API (`POST /api/v1/auth/login`) and send the access token. This service:
+
+- verifies it with the **public** key only (`JWT_PUBLIC_KEY`), so it can check
+  tokens but never mint them;
+- applies the same rules as the Go API (EdDSA only, key id, issuer, audience, expiry);
+- checks `auth_version`, so **logout-all in the Go API revokes the token here at once**;
+- reads the role live (demoting an admin applies immediately);
+- does not accept API tokens (`fct_…`).
+
+## Data access
+
+The login is a member of `fincore_ai` (migration `00012`), which can only
+`SELECT` from three views:
+
+| View | Columns |
+|---|---|
+| `ai_payments` | id, type, sender/receiver account, amount, currency, status, failure_reason, created_at |
+| `ai_accounts` | id, type, status, currency, created_at |
+| `ai_users` | id, role, auth_version (for token checks only) |
+
+Nothing else is visible: no emails, names, token or password hashes,
+balances, request IDs, or links from accounts to users. Sessions are
+read-only, use UTC and time out after 5 s.
+
+## Run
+
+```sh
+JWT_SIGNING_KEY=$(docker compose -f devops/docker-compose.yml run --rm -T fincorectl jwt-key generate)
+JWT_PUBLIC_KEY=$(printf '%s\n' "$JWT_SIGNING_KEY" | docker compose -f devops/docker-compose.yml run --rm -T fincorectl jwt-key public)
+export JWT_SIGNING_KEY JWT_PUBLIC_KEY
+docker compose -f devops/docker-compose.yml --profile ai up -d --build --wait
+curl http://127.0.0.1:8090/readyz          # metrics: http://127.0.0.1:9094/metrics
+```
+
+## Develop
+
+```sh
+cd ai-service
+uv sync                                    # Python 3.13, locked dependencies
+uv run ruff check . && uv run ruff format --check . && uv run mypy src
+FINCORE_TEST_DATABASE_URL=postgres://... uv run pytest
+```
+
+Database tests create a throwaway database, migrate it with FinCore's own Go
+migrator, and connect as a dedicated read-only login, as in production.
+`devops/scripts/ai-check.sh` runs the containers end to end with the Go API.

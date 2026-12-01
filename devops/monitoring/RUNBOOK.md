@@ -56,6 +56,16 @@ queue safely in the outbox.
 - When it is back, the queued events drain (about 1,000 per second, see
   `docs/performance`). Outbox and reconciliation alerts are inhibited meanwhile.
 
+## FinCoreAIServiceDown
+**Warning.** The AI service (`--profile ai`, ADR 0011) has been unreachable
+for 5 minutes. Advisory analytics are unavailable, and nothing else is
+affected: it is read-only and never on the payment path.
+
+- `dc --profile ai ps ai`, `dc --profile ai logs --tail 100 ai`. It refuses to
+  start if `DATABASE_URL` or `JWT_PUBLIC_KEY` is missing or invalid (exit 2).
+- If it runs but `/readyz` fails, check the `fincore_ai_login` database role
+  (created on the volume's first start by `docker/postgres-init`).
+
 ## FinCoreDatabaseUnavailable
 **Critical.** `/readyz` fails: the API cannot reach PostgreSQL. Every
 database route returns `503 DATABASE_UNAVAILABLE` with `Retry-After`, and

@@ -41,7 +41,10 @@ Before work on a new phase starts, all of the following must pass on `main`.
    dashboard query valid against live data; real alerts (worker down, books
    unbalanced) fire into Alertmanager and resolve
 
-CI runs 1-7 on every push and pull request.
+8. `ai-service`: ruff, `mypy --strict`, pytest; `devops/scripts/ai-check.sh`
+   (containers with the Go API)
+
+CI runs 1-8 on every push and pull request.
 
 ## Test layers
 
@@ -62,6 +65,7 @@ CI runs 1-7 on every push and pull request.
 | Adversarial | `httpapi/adversarial_test.go`, `httpapi/outage_test.go`, `migrations/concurrent_test.go`, `platform/httpx` | Hostile inputs never reach money code and never write: JSON smuggling, malformed bodies, 30 hostile amounts, hostile path IDs, keys, credentials, pagination; treasury unreachable; overflow fails atomically; database unreachable → fast 503; concurrent migrations; bounded cost of unauthenticated requests |
 | Authentication | `internal/auth` (password, JWT), `httpapi/session_test.go`, `migrations`, `smoke.sh`, `compose-check.sh` | argon2id policy, bounded and tamper-proof; 22 hostile JWTs refused; rotation, reuse ends every session, concurrent refresh gives exactly one success, immediate revocation, live roles, indistinguishable and equal-time login failures, no secrets in logs |
 | Login abuse | `httpapi/abuse_test.go`, `auth/policy_test.go`, `audit`, `smoke.sh`, `compose-check.sh` | Per-account throttling across IPs, exact under concurrency, no oracle; password change incl. concurrent changes; NFKC policy; hostile auth inputs; NUL cannot evade the audit log |
+| AI service | `ai-service/tests` (pytest, ruff, mypy --strict), `ai-check.sh` | Hostile tokens; every write refused (privileges hold with read-only off); only minimal views visible; exact analytics on seeded data; revocation and roles live; Go-issued token works and Go logout-all revokes it; read-only login and public-key-only from outside |
 | SLOs | promtool (each burn-rate pair isolated, exact budget maths), `loadtest.sh MONITORING=1` | Burn alerts fire exactly when each pair should and stop when errors stop; under real load Prometheus' request count equals k6's exactly, p99 agrees, no alert fires, budgets stay full |
 | Monitoring | `devops/monitoring/prometheus/tests` (promtool), `monitoring-lint.sh`, `monitoring-check.sh`, `metrics` + `cmd/worker` (reconcile metrics) | Every alert fires when it should and not on noise (19 test groups, rendered text asserted); every dashboard query valid; worker-down and books-unbalanced alerts end to end into Alertmanager; a tampered balance is detected by the real worker |
 | Rate limiting | `internal/ratelimit`, `httpapi/ratelimit_test.go`, `compose-check.sh` | Exact burst/refill on a fake clock, memory bound, LRU never resets a busy key, concurrency-exact; unaudited refusals; valid tokens never blocked by IP; refused payments keep their key; no auth bypass |

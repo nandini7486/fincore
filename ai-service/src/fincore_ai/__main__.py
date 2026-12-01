@@ -1,0 +1,54 @@
+"""Entry point: python -m fincore_ai
+
+Serves the API on :8000 and Prometheus metrics on METRICS_PORT (9092),
+a separate internal listener like the Go services.
+"""
+
+import json
+import logging
+import sys
+
+import uvicorn
+from prometheus_client import CollectorRegistry, start_http_server
+
+from fincore_ai import __version__
+from fincore_ai.app import create_app
+from fincore_ai.auth import Verifier
+from fincore_ai.config import ConfigError, Settings
+from fincore_ai.db import make_pool
+
+
+class JSONFormatter(logging.Formatter):
+    """One JSON object per line, like the Go services (log/slog)."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        out = {"time": self.formatTime(record), "level": record.levelname, "msg": record.getMessage()}
+        for key in ("request_id", "method", "route", "status"):
+            if hasattr(record, key):
+                out[key] = getattr(record, key)
+        if record.exc_info:
+            out["error"] = self.formatException(record.exc_info)
+        return json.dumps(out)
+
+
+def main() -> None:
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(JSONFormatter())
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
+    log = logging.getLogger("fincore_ai")
+    try:
+        settings = Settings.from_env()
+        verifier = Verifier(settings.jwt_public_key)
+    except (ConfigError, ValueError) as e:
+        log.error("invalid configuration: %s", e)
+        sys.exit(2)
+
+    registry = CollectorRegistry()
+    start_http_server(settings.metrics_port, registry=registry)
+    app = create_app(make_pool(settings.database_url), verifier, registry, settings.max_window_days)
+    log.info("ai service starting", extra={"status": __version__})
+    uvicorn.run(app, host="0.0.0.0", port=8000, log_config=None, access_log=False)  # noqa: S104 (container)
+
+
+if __name__ == "__main__":
+    main()

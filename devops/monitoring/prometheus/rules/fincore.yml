@@ -90,6 +90,17 @@ groups:
           description: "The connection pool (DB_MAX_CONNS) is too small for the load, or queries are slow."
           runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincoredbpoolsaturated"
 
+      - alert: FinCoreAIServiceDown
+        # Only when the AI service is deployed: Prometheus finds it by DNS, so
+        # an undeployed service has no "up" series and cannot fire this.
+        expr: up{job="fincore-ai"} == 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "The AI service is down"
+          description: "Advisory analytics are unavailable. Payments are not affected: the AI service never moves money."
+          runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincoreaiservicedown"
+
   - name: fincore-outbox
     rules:
       - alert: FinCoreOutboxLagging
