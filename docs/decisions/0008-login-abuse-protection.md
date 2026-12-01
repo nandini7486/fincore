@@ -66,3 +66,22 @@ credential, at the same cost.
 - Composition rules are deliberately absent, following NIST.
 
 <!-- Amendments are appended below this line, newest last. -->
+
+## Amendment (2026-12-01): per-IP attempt limit before hashing
+
+**Problem.** argon2id is deliberately slow and memory-hard, and only a few
+hashes run at once. Every limit above was checked *after* hashing, so one
+client spraying random emails kept the hashing slots busy. Every other
+user's login then queued behind it.
+
+**Decision.**
+- A per-client limit on password attempts (login and password change)
+  is checked **before** hashing, whatever the outcome.
+- A client is an IPv4 address, or an IPv6 /64.
+- The default is a burst of 30, then 30 per minute (`RATE_LIMIT_LOGIN_PER_IP_*`).
+- A refusal costs no hash and writes no audit row.
+
+**Trade-off.** This is the one limit that can refuse a correct password, from
+an address sending more than 30 password attempts a minute. A person never
+does that; a large office behind one NAT might, which is why the limit is
+configurable. The per-account limit and its rules above are unchanged.

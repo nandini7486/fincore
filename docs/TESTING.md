@@ -77,11 +77,28 @@ Tried and **not** broken:
 
 Measured and kept: plain rules versus the Isolation Forest, in [ADR 0013](decisions/0013-anomaly-detection.md).
 
-Still open (decisions, not bugs):
-- A per-IP attempt limit before password hashing would stop one client
-  keeping every argon2 slot busy, but it conflicts with ADR 0008's "an IP
-  never blocks a correct password".
-- The rate limits are per API instance.
+Still open: the rate limits are per API instance (in memory).
+
+### Follow-up (Phase 10c): the reviewers' remaining findings
+
+| Finding | Fix | Regression test |
+|---|---|---|
+| Over-limit logins still ran argon2id; one client could keep every hashing slot busy | Per-IP attempt limit checked **before** hashing ([ADR 0008 amendment](decisions/0008-login-abuse-protection.md)) | `TestLoginAttemptsPerIPAreLimitedBeforeHashing` (20 refusals well under the time of one hash) |
+| The AI login could create temporary tables (PUBLIC keeps TEMPORARY), and the read-only test accepted "relation does not exist" | `REVOKE TEMPORARY … FROM PUBLIC` (migration 14); the test requires a privilege error for every write with read-only switched off | `test_privileges_alone_refuse_every_write`, which fails without migration 14 |
+| Nothing in the database stopped a top-up from a user account, a transfer from the treasury, a half-stored idempotency response, or the unused `PROCESSING` status | Trigger and `CHECK`s (migration 14) | 8 new migration tests |
+| A panic after part of a response was written appended a JSON error to it | The connection is aborted instead | `TestRecovererAbortsAfterAPartialResponse` |
+| Balances, payments and tokens could be cached; no `nosniff` | `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` on every response | `TestEveryResponseIsNotCacheableOrSniffable` |
+| A malformed top-up account ID with a bad body gave `400`, not the uniform `404`; logout ignored "login not configured" | Path checked first; logout answers `503` like login | `TestTopUpMalformedAccountIsNotFoundBeforeBodyChecks`, `TestLoginDisabledWithoutSigningKey` |
+
+The simplifications:
+- Password change moved from the handler into `auth.ChangePassword`.
+- A rule failure is now a FAILED payment returned as a value, not an error type.
+- One database pool interface replaces three.
+- A smaller synthetic generator.
+- Shared helpers for the stack-check scripts.
+- Shorter ADRs, and the archived blueprint.
+
+None of these changed behaviour; the same suites pass before and after.
 
 ## Adversarial findings (2026-11-29)
 

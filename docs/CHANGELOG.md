@@ -3,6 +3,21 @@
 Newest first. Releases: [GitHub releases](https://github.com/nandini7486/fincore/releases).
 Check counts below are as of each phase; they are history, not current totals.
 
+- **Phase 10c: the reviews' remaining findings.**
+  - **Login:** a per-IP attempt limit runs before password hashing.
+  - **Migration 14:** account-type trigger, complete idempotency responses, no
+    `PROCESSING`, no temporary tables.
+  - **API:** `no-store` and `nosniff` headers, a safe panic handler, and logout
+    `503` when login is not configured.
+  - **Code:** password change moved into `auth`, and FAILED payments returned as
+    values.
+  - **AI and generator:** a simpler generator; parameter parsing and evaluation
+    split out.
+  - **Docs and ops:**
+    - shorter ADRs, archived blueprint and schema notes
+    - shared script helpers and a separate worker database login
+    - backup, restore and retention notes
+    - CI actions pinned by SHA
 - **Phase 10b: review fixes.** Four independent reviews; each flaw was
   proven by a failing test before it was fixed.
   - **Auth:**
