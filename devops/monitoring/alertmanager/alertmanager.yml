@@ -1,16 +1,28 @@
 # Alertmanager for the local FinCore stack (ADR 0009).
 #
 # Locally alerts are visible in the Alertmanager UI (127.0.0.1:19093) and
-# Grafana, and go nowhere else. To deliver them, add a receiver, e.g.:
+# Grafana, and go nowhere else: the "local" receiver has no integrations.
+# To deliver them, add a receiver and route to it (see ../README.md,
+# "Sending alerts somewhere real"). Secrets (webhook URLs, SMTP passwords)
+# live in files mounted at runtime, never in this file. For example:
 #
-#   - name: oncall
-#     slack_configs:
-#       - api_url_file: /etc/alertmanager/secrets/slack_webhook
-#         channel: "#fincore-alerts"
-#         send_resolved: true
+#   receivers:
+#     - name: oncall
+#       webhook_configs:              # PagerDuty/Opsgenie bridge, or your own
+#         - url_file: /etc/alertmanager/secrets/webhook_url
+#           send_resolved: true
+#       slack_configs:
+#         - api_url_file: /etc/alertmanager/secrets/slack_webhook
+#           channel: "#fincore-alerts"
+#           send_resolved: true
+#       email_configs:
+#         - to: oncall@example.com
+#           from: alertmanager@example.com
+#           smarthost: smtp.example.com:587
+#           auth_username: alertmanager@example.com
+#           auth_password_file: /etc/alertmanager/secrets/smtp_password
 #
-# and point the critical route at it. Keep webhook URLs and SMTP passwords in
-# files mounted at runtime, never in this file.
+# then set "receiver: oncall" on the critical route below.
 route:
   receiver: local
   group_by: [alertname, job]

@@ -16,8 +16,13 @@ x-fincore-image: &fincore-image
       VERSION: ${FINCORE_VERSION:-dev}
 
 x-app-db: &app-db
-  # The API, worker and fincorectl connect as the least-privilege login role.
+  # The API and fincorectl connect as a least-privilege login (member of
+  # fincore_app); the worker has its own login with the same grants, so its
+  # sessions can be told apart, limited and rotated separately.
   DATABASE_URL: postgres://${APP_DB_USER:-fincore_api}:${APP_DB_PASSWORD:-fincore_api_local_dev}@postgres:5432/${POSTGRES_DB:-fincore}?sslmode=disable
+
+x-worker-db: &worker-db
+  DATABASE_URL: postgres://${WORKER_DB_USER:-fincore_worker}:${WORKER_DB_PASSWORD:-fincore_worker_local_dev}@postgres:5432/${POSTGRES_DB:-fincore}?sslmode=disable
 
 services:
   postgres:
@@ -28,6 +33,8 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-fincore}
       APP_DB_USER: ${APP_DB_USER:-fincore_api}
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:-fincore_api_local_dev}
+      WORKER_DB_USER: ${WORKER_DB_USER:-fincore_worker}
+      WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD:-fincore_worker_local_dev}
       AI_DB_USER: ${AI_DB_USER:-fincore_ai_login}
       AI_DB_PASSWORD: ${AI_DB_PASSWORD:-fincore_ai_local_dev}
     ports:
@@ -73,6 +80,8 @@ services:
       RATE_LIMIT_MONEY_BURST: ${RATE_LIMIT_MONEY_BURST:-20}
       RATE_LIMIT_LOGIN_PER_ACCOUNT_PER_MIN: ${RATE_LIMIT_LOGIN_PER_ACCOUNT_PER_MIN:-1}
       RATE_LIMIT_LOGIN_PER_ACCOUNT_BURST: ${RATE_LIMIT_LOGIN_PER_ACCOUNT_BURST:-10}
+      RATE_LIMIT_LOGIN_PER_IP_PER_MIN: ${RATE_LIMIT_LOGIN_PER_IP_PER_MIN:-30}
+      RATE_LIMIT_LOGIN_PER_IP_BURST: ${RATE_LIMIT_LOGIN_PER_IP_BURST:-30}
       # Ed25519 seed for access tokens (ADR 0007). No default on purpose:
       # without it password login is disabled. Generate one with
       #   docker compose -f devops/docker-compose.yml run --rm fincorectl jwt-key generate
@@ -92,7 +101,7 @@ services:
     <<: *fincore-image
     entrypoint: ["/app/worker"]
     environment:
-      <<: *app-db
+      <<: *worker-db
       METRICS_ADDR: ":9091"
       RECONCILE_INTERVAL: ${RECONCILE_INTERVAL:-5m}
     ports:

@@ -13,7 +13,7 @@
 # Requires: docker (with compose), curl, jq, uuidgen, python3.
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+. "$(dirname "$0")/lib.sh"
 export COMPOSE_PROJECT_NAME=fincore-moncheck
 export POSTGRES_PORT=55479 API_PORT=18480 API_METRICS_PORT=19490 WORKER_METRICS_PORT=19491
 export PROMETHEUS_PORT=19190 ALERTMANAGER_PORT=19193 GRAFANA_PORT=13000
@@ -26,33 +26,17 @@ RULEDIR="$ROOT/devops/monitoring/prometheus/rules"
 # Expected rule counts come from the rule files, not from this script.
 WANT_ALERTS=$(cat "$RULEDIR"/*.yml | grep -c '^\s*- alert:')
 WANT_RECORDS=$(cat "$RULEDIR"/*.yml | grep -c '^\s*- record:')
-dc() { docker compose -f "$ROOT/devops/docker-compose.yml" --profile monitoring "$@"; }
-
-PASS=0
-FAIL=0
+DC_PROFILES=monitoring LOG_SERVICES="prometheus alertmanager grafana worker"
 TRICKLE=""
-cleanup() {
-  [ -n "$TRICKLE" ] && kill "$TRICKLE" 2>/dev/null || true
-  if [ "$FAIL" -gt 0 ]; then dc logs --no-color --tail 30 prometheus alertmanager grafana worker >&2 || true; fi
-  dc --profile tools down -v --remove-orphans >/dev/null 2>&1 || true
-}
-trap cleanup EXIT
-pass() { PASS=$((PASS + 1)); printf '  ok    %s\n' "$1"; }
-fail() { FAIL=$((FAIL + 1)); printf '  FAIL  %s\n' "$1"; }
-check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
-# until SECONDS 'condition': poll every 2s
-until_ok() { local end=$((SECONDS + $1)); while [ $SECONDS -lt $end ]; do eval "$2" && return 0; sleep 2; done; return 1; }
+before_cleanup() { [ -z "$TRICKLE" ] || kill "$TRICKLE" 2>/dev/null; }
+compose_setup
+
 pq() { curl -s --get "$PROM/api/v1/query" --data-urlencode "query=$1"; }
 firing() { pq "ALERTS{alertname=\"$1\",alertstate=\"firing\"}" | jq -e '.data.result | length > 0' >/dev/null; }
 in_am() { curl -s "$AM/api/v2/alerts?active=true" | jq -e --arg a "$1" 'map(select(.labels.alertname == $a)) | length > 0' >/dev/null; }
-sql() { dc exec -T postgres psql -U fincore -d fincore -tAc "$1"; }
 
 echo "== start (app + monitoring)"
-dc --profile tools down -v --remove-orphans >/dev/null 2>&1 || true
-dc build --quiet
-JWT_SIGNING_KEY=$(docker run --rm --entrypoint /app/fincorectl "fincore:$FINCORE_VERSION" jwt-key generate)
-export JWT_SIGNING_KEY
-dc up -d --wait --wait-timeout 180 postgres api worker prometheus alertmanager grafana
+compose_start 180 postgres api worker prometheus alertmanager grafana
 
 echo "== wiring"
 check "all 4 scrape targets up" 'until_ok 60 "[ \"\$(curl -s $PROM/api/v1/targets | jq \"[.data.activeTargets[] | select(.health == \\\"up\\\")] | length\")\" = 4 ]"'
@@ -69,15 +53,14 @@ for DASH in "$DASHDIR"/*.json; do
 done
 
 echo "== traffic"
-token() { dc run --rm -T fincorectl user create -name "$1" -email "$2" -role "$3" 2>/dev/null | sed -n 's/^API token: //p'; }
-ADMIN=$(token Admin admin@mon.test ADMIN); ALICE=$(token Alice alice@mon.test USER); BOB=$(token Bob bob@mon.test USER)
-post() { curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $1" -H "Idempotency-Key: $(uuidgen)" -H 'Content-Type: application/json' ${3:+-d "$3"} "$BASE$2"; }
-A=$(curl -s -X POST -H "Authorization: Bearer $ALICE" "$BASE/api/v1/accounts" | jq -r .account_id)
-B=$(curl -s -X POST -H "Authorization: Bearer $BOB" "$BASE/api/v1/accounts" | jq -r .account_id)
-post "$ADMIN" "/api/v1/accounts/$A/topups" '{"amount":"100.00","currency":"INR"}' >/dev/null
-for i in $(seq 1 20); do post "$ALICE" /api/v1/payments "{\"sender_account_id\":\"$A\",\"receiver_account_id\":\"$B\",\"amount\":\"1.00\",\"currency\":\"INR\"}" >/dev/null; done
-post "$ALICE" /api/v1/payments "{\"sender_account_id\":\"$A\",\"receiver_account_id\":\"$B\",\"amount\":\"5000.00\",\"currency\":\"INR\"}" >/dev/null  # 422
-for i in $(seq 1 5); do curl -s -o /dev/null -H "Authorization: Bearer fct_forged" "$BASE/api/v1/me"; done          # 401s
+ADMIN=$(api_token Admin admin@mon.test ADMIN); ALICE=$(api_token Alice alice@mon.test USER); BOB=$(api_token Bob bob@mon.test USER)
+req POST /api/v1/accounts "$ALICE"; A=$(jq -r .account_id <<<"$BODY")
+req POST /api/v1/accounts "$BOB"; B=$(jq -r .account_id <<<"$BODY")
+req POST "/api/v1/accounts/$A/topups" "$ADMIN" '{"amount":"100.00","currency":"INR"}' "$(uuidgen)"
+pay() { printf '{"sender_account_id":"%s","receiver_account_id":"%s","amount":"%s","currency":"INR"}' "$A" "$B" "$1"; }
+for _ in $(seq 1 20); do req POST /api/v1/payments "$ALICE" "$(pay 1.00)" "$(uuidgen)"; done
+req POST /api/v1/payments "$ALICE" "$(pay 5000.00)" "$(uuidgen)"  # 422
+for _ in $(seq 1 5); do req GET /api/v1/me fct_forged; done          # 401s
 # Steady background traffic, like real users. Rates (and so SLO ratios) need
 # increases between scrapes: a single burst before the first scrape measures
 # as zero traffic, and an SLO over zero traffic is NaN, not "no errors".
@@ -115,20 +98,16 @@ dc start worker >/dev/null 2>&1
 check "FinCoreWorkerDown resolves when the worker returns" 'until_ok 60 "! firing FinCoreWorkerDown"'
 
 echo "== alert: books unbalanced (tampered balance)"
-sql "UPDATE accounts SET balance = balance + 1 WHERE id = '$B'" >/dev/null
+owner_sql "UPDATE accounts SET balance = balance + 1 WHERE id = '$B'" >/dev/null
 check "reconciliation detects it (fincore_reconcile_ok = 0)" 'until_ok 40 "[ \"\$(pq fincore_reconcile_ok | jq -r \".data.result[0].value[1]\")\" = 0 ]"'
 check "FinCoreBooksUnbalanced fires" 'until_ok 30 "firing FinCoreBooksUnbalanced"'
 check "FinCoreBooksUnbalanced reaches Alertmanager as critical" 'until_ok 30 "curl -s \"$AM/api/v2/alerts?active=true\" | jq -e \"map(select(.labels.alertname == \\\"FinCoreBooksUnbalanced\\\" and .labels.severity == \\\"critical\\\")) | length > 0\" >/dev/null"'
-sql "UPDATE accounts SET balance = balance - 1 WHERE id = '$B'" >/dev/null
+owner_sql "UPDATE accounts SET balance = balance - 1 WHERE id = '$B'" >/dev/null
 check "it resolves once the balance is corrected" 'until_ok 60 "! firing FinCoreBooksUnbalanced"'
 
 echo "== privacy"
 # Checked last: Grafana's background installer starts ~30 s after startup,
 # so an early check would pass even with downloads enabled.
-# Capture first, then grep: "! producer | grep -q" under pipefail passes
-# even on a match (grep exits early, the producer gets SIGPIPE).
 check "Grafana downloaded nothing from the internet over the whole run" '! grep -qiE "Installing plugin|Downloaded and extracted" <<<"$(dc logs --no-color grafana 2>&1)"'
 
-echo
-echo "monitoring-check: $PASS passed, $FAIL failed"
-[ "$FAIL" -eq 0 ]
+finish monitoring-check

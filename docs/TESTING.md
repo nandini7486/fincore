@@ -19,59 +19,28 @@ FINCORE_ADMIN_DATABASE_URL=$FINCORE_TEST_DATABASE_URL devops/scripts/smoke.sh   
 ## The gate before every new phase
 
 Before work on a new phase starts, all of the following must pass on `main`.
-`devops/scripts/gate.sh` runs them in order and prints each step's result:
+`devops/scripts/gate.sh` runs them in order, prints each step's result and
+fails if any step fails. CI runs the same steps on every push and pull request.
 
 1. `gofmt`, `go vet`, `go mod tidy -diff`
 2. `go test -race ./...`
-3. Migration round trip (`migrate reset`, `up`, `status`) on an empty database
-4. `devops/scripts/smoke.sh`: builds the real binaries, creates a fresh database,
-   starts the server and exercises every endpoint over HTTP (auth, accounts,
-   top-ups, payments, simultaneous duplicate requests, history pagination,
-   notifications delivered by the real worker), then runs `fincorectl
-   reconcile` and checks that no token reached the API or worker logs
+3. Migration round trip (`migrate up`, `reset`, `up`, `status`) on an empty database
+4. `smoke.sh`: the real binaries on a fresh database, every endpoint over
+   HTTP, notifications delivered by the real worker, `fincorectl reconcile`,
+   and no secret in any log
+5. `compose-check.sh`: the image and Compose stack checked as an operator
+   would (release-step migrations, non-root distroless containers, separate
+   least-privilege logins for API and worker, internal-only metrics, graceful
+   stop and restart, a database outage)
+6. `ai-service`: ruff, `mypy --strict`, pytest; `ai-check.sh` (containers with
+   the Go API)
+7. `monitoring-lint.sh`: generated files current, promtool config, rules and
+   rule tests, amtool config
+8. `monitoring-check.sh`: every dashboard query valid against live data; real
+   alerts (worker down, books unbalanced) fire into Alertmanager and resolve
 
-5. `devops/scripts/compose-check.sh`: builds the Docker image, starts the
-   full Compose stack and checks it as an operator would (release-step
-   migrations, non-root distroless containers, least-privilege database
-   login, metrics on internal ports only, reconcile, graceful stop, restart)
-
-6. `devops/scripts/monitoring-lint.sh`: generated files current, promtool
-   config/rules/rule unit tests, amtool config
-7. `devops/scripts/monitoring-check.sh`: the stack with monitoring; every
-   dashboard query valid against live data; real alerts (worker down, books
-   unbalanced) fire into Alertmanager and resolve
-
-8. `ai-service`: ruff, `mypy --strict`, pytest; `devops/scripts/ai-check.sh`
-   (containers with the Go API)
-
-CI runs 1-8 on every push and pull request.
-
-## Test layers
-
-| Layer | Where | What it proves |
-|---|---|---|
-| Unit | `money`, `idempotency`, `ids`, `payments` (error mapping), `auth` | Parsing, hashing, cursor and ID validation; fuzzed money round trip |
-| Integration | every package with a `testdb` | Each rule against real PostgreSQL, constraints and grants |
-| HTTP | `internal/httpapi` | Every endpoint, status code and response shape through the real router |
-| Security | `httpapi/security_test.go` | Every registered route requires a bearer token; admin routes return 403 to users |
-| Concurrency | `payments`, `httpapi/idempotency_test.go`, `httpapi/stress_test.go` | No overdraft, no deadlock, duplicates move money once |
-| Failure | `httpapi/failure_test.go`, `payments` lock-timeout test | Nothing partial survives a failure; retries are safe |
-| Outbox and worker | `outbox`, `notifications`, `payments/events_test.go` | Events exist iff money moved; delivery, retries, competing workers, crash redelivery, idempotent consumer |
-| Process | `cmd/api/process_test.go`, `cmd/worker/process_test.go` | The real binaries killed or shut down mid-work behave correctly |
-| Reconciliation | `reconcile`, plus after every payments test | The books balance; five corruption types are caught |
-| Metrics | `platform/metrics`, `httpapi/metrics_test.go`, `cmd/worker/process_test.go` | Route-pattern labels (random URLs add no series), 401s visible, in-flight gauge returns to 0, outbox backlog/lag read from the database, `/metrics` not on the public router |
-| End-to-end | `devops/scripts/smoke.sh` | The real binaries work together |
-| Load | `devops/scripts/loadtest.sh` | Correctness under load (0 unexpected responses, clean reconcile) and the steady p99 guard; see [performance](performance/README.md) |
-| Adversarial | `httpapi/adversarial_test.go`, `httpapi/outage_test.go`, `migrations/concurrent_test.go`, `platform/httpx` | Hostile inputs never reach money code and never write: JSON smuggling, malformed bodies, 30 hostile amounts, hostile path IDs, keys, credentials, pagination; treasury unreachable; overflow fails atomically; database unreachable → fast 503; concurrent migrations; bounded cost of unauthenticated requests |
-| Authentication | `internal/auth` (password, JWT), `httpapi/session_test.go`, `migrations`, `smoke.sh`, `compose-check.sh` | argon2id policy, bounded and tamper-proof; hostile JWTs refused; rotation, reuse ends every session, concurrent refresh gives exactly one success, immediate revocation, live roles, indistinguishable and equal-time login failures, no secrets in logs |
-| Login abuse | `httpapi/abuse_test.go`, `auth/policy_test.go`, `audit`, `smoke.sh`, `compose-check.sh` | Per-account throttling across IPs, exact under concurrency, no oracle; password change incl. concurrent changes; NFKC policy; hostile auth inputs; NUL cannot evade the audit log |
-| AI service | `ai-service/tests` (pytest, ruff, mypy --strict), `ai-check.sh` | Hostile tokens; every write refused (privileges hold with read-only off); only minimal views visible; exact analytics on seeded data; revocation and roles live; Go-issued token works and Go logout-all revokes it; read-only login and public-key-only from outside; account profiles equal an independent computation on generated history, to the microsecond at window edges |
-| Anomaly detection | `ai-service/tests/test_anomaly.py`, `ai-check.sh` | Every feature on hand-made sequences at exact edges; no look-ahead (pure and on the database); scored against ground-truth labels (P@k ≥ 0.65, every anomaly kind and ≥ 90% of incidents found); window edges on payments; strict parameters; row cap refuses instead of truncating; ranks inside the real image |
-| Synthetic history | `internal/synthetic`, `cmd/fincorectl/seed_test.go`, `ai-check.sh` | Deterministic (golden digest, shift invariance); an independent rule oracle over 8 configs; **replayed through the real payment code with identical outcomes**; loads only into an empty database, atomically, reconciled inside the transaction (corrupted plans rolled back); one of 4 concurrent loads wins; truthful anomaly labels |
-| SLOs | promtool (each burn-rate pair isolated, exact budget maths), `loadtest.sh MONITORING=1` | Burn alerts fire exactly when each pair should and stop when errors stop; under real load Prometheus' request count equals k6's exactly, p99 agrees, no alert fires, budgets stay full |
-| Monitoring | `devops/monitoring/prometheus/tests` (promtool), `monitoring-lint.sh`, `monitoring-check.sh`, `metrics` + `cmd/worker` (reconcile metrics) | Every alert fires when it should and not on noise (rendered text asserted); every dashboard query valid; worker-down and books-unbalanced alerts end to end into Alertmanager; a tampered balance is detected by the real worker |
-| Rate limiting | `internal/ratelimit`, `httpapi/ratelimit_test.go`, `compose-check.sh` | Exact burst/refill on a fake clock, memory bound, LRU never resets a busy key, concurrency-exact; unaudited refusals; valid tokens never blocked by IP; refused payments keep their key; no auth bypass |
-| Deployment | `devops/scripts/compose-check.sh` | The image and Compose stack work; the app login cannot modify ledger/audit rows (checks confirmed to fail when run as the owner) |
+The load test (`devops/scripts/loadtest.sh`, [performance](performance/README.md))
+is run by hand.
 
 ## Review findings (2026-12-01, Phase 10b)
 
@@ -159,26 +128,6 @@ with the same `Idempotency-Key` and expects a fresh `201`, charged once.
 | Event redelivered | `processed_at` reset to NULL, twice | still exactly one notification (`UNIQUE (event_id)`) |
 | Handler fails / panics / unknown event type | test handlers | writes rolled back via savepoint; `attempts`, `last_error`, backoff recorded; other events still delivered |
 | **Graceful shutdown** (`SIGTERM`) mid-payment | real binary, `SIGTERM` while the payment waits on a lock | new connections refused at once; the in-flight payment commits (`201`); exit code 0 |
-
-## Every status code is tested
-
-| Status | Meaning | Tested in |
-|---|---|---|
-| `200` | Read succeeded | `accounts_test`, `history_test`, `router_test` |
-| `201` | Created | `accounts_test`, `payments_test`, `idempotency_test` |
-| `201` + `Idempotent-Replayed` | Replay of a completed request | `idempotency_test` |
-| `400` | Invalid input or missing `Idempotency-Key` | `accounts_test`, `payments_test`, `history_test`, `idempotency_test` |
-| `401` | Missing or invalid token | `router_test`, `security_test` (every route × 6 bad credentials) |
-| `403` | Authenticated, wrong role | `payments_test`, `security_test` |
-| `404` | Not found or not yours (same response) | `accounts_test`, `payments_test`, `history_test`, `router_test` |
-| `405` | Wrong method | `router_test` |
-| `409` | `Idempotency-Key` reused for a different request | `idempotency_test` |
-| `422` | Business rule failed, stored as FAILED | `payments_test`, `idempotency_test` |
-| `499` | Client disconnected (logged only) | `failure_test` |
-| `429` + `RATE_LIMITED` | Rate limit; `Retry-After` set | `httpapi/ratelimit_test.go`, `compose-check.sh` |
-| `500` | Unexpected failure, rolled back | `failure_test`, `middleware_test` (panic) |
-| `503` | Lock or statement timeout, safe to retry | `idempotency_test`, `payments` (`ErrBusy`) |
-| `503` + `DATABASE_UNAVAILABLE` | Database unreachable; safe to retry | `outage_test`, `platform/httpx`, `compose-check.sh` |
 
 ## How we know the tests work
 

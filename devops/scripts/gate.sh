@@ -33,25 +33,21 @@ psql "$FINCORE_TEST_DATABASE_URL" -qc 'DROP DATABASE IF EXISTS fincore_gate_mig'
   go run ./cmd/migrate up >/dev/null && go run ./cmd/migrate status | tail -3 ); mark $?
 psql "$FINCORE_TEST_DATABASE_URL" -qc 'DROP DATABASE IF EXISTS fincore_gate_mig' 2>/dev/null
 
-step "smoke test (real binaries over HTTP)"
-FINCORE_ADMIN_DATABASE_URL=$FINCORE_TEST_DATABASE_URL "$ROOT/devops/scripts/smoke.sh" 2>&1 | grep -E 'FAIL|smoke:'; mark "${PIPESTATUS[0]}"
+# A check script, showing only its failures and summary line.
+run_check() { "$ROOT/devops/scripts/$1" 2>&1 | grep -E "FAIL|stale|${1%.sh}:"; mark "${PIPESTATUS[0]}"; }
 
-step "compose check (image + full stack)"
-"$ROOT/devops/scripts/compose-check.sh" 2>&1 | grep -E 'FAIL|compose-check:'; mark "${PIPESTATUS[0]}"
+step "smoke test (real binaries over HTTP)"
+FINCORE_ADMIN_DATABASE_URL=$FINCORE_TEST_DATABASE_URL run_check smoke.sh
+step "compose check (image + full stack)"; run_check compose-check.sh
 
 step "AI service: ruff, mypy --strict, pytest (frozen lock)"
 UV=$(command -v uv || echo "$HOME/.local/bin/uv")
 ( cd "$ROOT/ai-service" && "$UV" sync --frozen -q && "$UV" run ruff check -q . && "$UV" run ruff format --check -q . \
   && "$UV" run mypy src | tail -1 && "$UV" run pytest -q -p no:cacheprovider | tail -1 ); mark $?
+step "AI service end to end (containers, with the Go API)"; run_check ai-check.sh
 
-step "AI service end to end (containers, with the Go API)"
-"$ROOT/devops/scripts/ai-check.sh" 2>&1 | grep -E 'FAIL|ai-check:'; mark "${PIPESTATUS[0]}"
-
-step "monitoring lint (promtool, amtool, generated files)"
-"$ROOT/devops/scripts/monitoring-lint.sh" 2>&1 | grep -E 'FAILED|stale'; mark "${PIPESTATUS[0]}"
-
-step "monitoring check (stack, dashboards, real alerts end to end)"
-"$ROOT/devops/scripts/monitoring-check.sh" 2>&1 | grep -E 'FAIL|monitoring-check:'; mark "${PIPESTATUS[0]}"
+step "monitoring lint (promtool, amtool, generated files)"; run_check monitoring-lint.sh
+step "monitoring check (stack, dashboards, real alerts end to end)"; run_check monitoring-check.sh
 
 echo "== GATE $([ $fail = 0 ] && echo PASSED || echo FAILED)"
 exit $fail

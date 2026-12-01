@@ -18,11 +18,11 @@ It is written in Go on PostgreSQL, with a read-only Python service for analytics
 | Document | What it covers |
 |---|---|
 | [Decision records](docs/decisions/) | Why each design choice was made |
-| [Testing](docs/TESTING.md) | Test layers, failure scenarios, mutation checks |
+| [Testing](docs/TESTING.md) | How to run, the gate, failure scenarios, findings, mutation checks |
 | [Performance](docs/performance/README.md) | Load-test method and results |
 | [Changelog](docs/CHANGELOG.md) | What each phase delivered and fixed |
-| [Project blueprint](docs/FINCORE_PROJECT_BLUEPRINT.md) | The original plan (requirements, roadmap) |
-| [devops](devops/README.md), [monitoring](devops/monitoring/README.md), [AI service](ai-service/README.md) | Running and operating each part |
+| [Archive](docs/archive/) | The original plan and Phase 1 schema design (historical) |
+| [devops](devops/README.md), [monitoring](devops/monitoring/README.md), [AI service](ai-service/README.md) | Running and operating each part, backups |
 
 ## Status
 
@@ -177,6 +177,7 @@ curl -X POST -H "Authorization: Bearer <token>" -H 'Content-Type: application/js
 | `RATE_LIMIT_USER_PER_SEC` / `_BURST` | `50` / `100` | Requests per user |
 | `RATE_LIMIT_MONEY_PER_SEC` / `_BURST` | `10` / `20` | Payments and top-ups per user |
 | `RATE_LIMIT_LOGIN_PER_ACCOUNT_PER_MIN` / `_BURST` | `1` / `10` | Password attempts per account |
+| `RATE_LIMIT_LOGIN_PER_IP_PER_MIN` / `_BURST` | `30` / `30` | Password attempts per client IP, checked before hashing |
 | `RATE_LIMIT_MAX_KEYS` | `100000` | Buckets per limiter; a `0` rate or burst disables a limit |
 | `DB_MAX_CONNS` | `10` | Pool size |
 | `RECONCILE_INTERVAL` | `5m` | Worker reconciliation; `off` disables |
@@ -224,6 +225,5 @@ devops/
   docker-compose.yml  docker/            image and Compose stack
   monitoring/                            Prometheus, Alertmanager, Grafana, runbook
   scripts/                               gate, smoke, compose/AI/monitoring checks, load test
-docs/                                    decisions, testing, performance, changelog, blueprint
-frontend/                                React dashboard (Phase 11, not started)
+docs/                                    decisions, testing, performance, changelog, archive
 ```

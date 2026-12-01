@@ -136,7 +136,7 @@ on `outbox_events`.
 ## FinCoreCredentialAttack
 **Warning.** Rate limits have been refusing more than 0.2 credential
 attempts per second for 10 minutes: bad tokens per IP, or password attempts
-per account. The limits are holding (ADR 0006, 0008); this alert is for visibility.
+per account or per IP. The limits are holding (ADR 0006, 0008); this alert is for visibility.
 
 - See who and where: `SELECT ip_address, action, count(*) FROM audit_log WHERE action IN ('auth.failure', 'auth.login') AND outcome = 'FAILURE' AND created_at > now() - interval '1 hour' GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20;`
 - Refusals beyond the limit are not audited by design; the metric counts them.

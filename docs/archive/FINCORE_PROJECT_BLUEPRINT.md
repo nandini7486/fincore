@@ -788,7 +788,7 @@ verified by the reconciliation command and tests.
     `payments(receiver_account_id, created_at DESC, id DESC)` --- account
     history is a `UNION ALL` of the two keyset queries. This covers
     `FAILED` payments, which have no ledger entries (see
-    `docs/database/schema-design.md` §2.3).
+    `schema-design.md` §2.3).
 -   `ledger_entries(account_id, created_at, id)` for statements and
     reconciliation
 -   `ledger_entries(payment_id, entry_type)` unique

@@ -369,6 +369,21 @@ tests:
         summary: 'Sustained credential guessing: 0.50 refused attempts per second'
         description: Rate limits are holding (ADR 0006, 0008); this is visibility. Check the audit log for auth.failure and auth.login by IP.
         runbook_url: https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincorecredentialattack
+- name: password attempts refused per IP (before hashing) count as guessing too
+  interval: 1m
+  input_series:
+  - series: fincore_rate_limited_total{job="fincore-api",instance="api:9090",limit="login_ip"}
+    values: 0+30x30
+  alert_rule_test:
+  - eval_time: 20m
+    alertname: FinCoreCredentialAttack
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: 'Sustained credential guessing: 0.50 refused attempts per second'
+        description: Rate limits are holding (ADR 0006, 0008); this is visibility. Check the audit log for auth.failure and auth.login by IP.
+        runbook_url: https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincorecredentialattack
 - name: per-user throttling of a busy client is not an attack
   interval: 1m
   input_series:
