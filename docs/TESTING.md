@@ -92,6 +92,7 @@ regression test below fails on the old code and passes on the fix.
 | Odd-hour anomalies: after the first night payment, the rest stopped looking unusual | Medium (model quality) | Night history from earlier days only | `test_night_unusual` |
 | Burst labels named already-paid payees as "new"; no ordinary payment ever happened at night, which flattered the model | Medium (evaluation honesty) | "New" means never paid; 2% ordinary night activity | `TestLabelsAreTruthful` |
 | The anomaly endpoint held a pool connection through seconds of CPU work, so 5 concurrent calls starved every endpoint | Medium | Connection released before scoring; one ranking at a time; cap 100k rows | `test_one_ranking_at_a_time_and_no_connection_held_while_scoring` |
+| Parallel migrations on a fresh cluster: two databases creating the cluster-wide `fincore_ai` role at once, one failed (`pg_authid_rolname_index`). Seen once in CI | Medium (flaky CI; two environments migrating on one cluster) | Role creation tolerates a concurrent creator | `TestRoleCreationIsSafeUnderConcurrency`: old migrations fail with the CI error |
 | A non-UUID token subject gave a `500` on the AI service | Low | Subject must be a user ID | 2 new hostile tokens |
 | `gate.sh` passed with failing mypy or pytest (`\| tail`, no `pipefail`); DB tests skipped silently if CI lost the URL; log checks passed on missing logs | Medium (false green) | `pipefail`; `FINCORE_REQUIRE_DB`; logs checked to exist first | Run by hand: without the URL, both suites fail |
 
