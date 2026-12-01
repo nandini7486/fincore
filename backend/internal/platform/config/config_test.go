@@ -81,3 +81,22 @@ func TestReconcileInterval(t *testing.T) {
 		}
 	}
 }
+
+func TestTrustedProxies(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://x")
+	t.Setenv("TRUSTED_PROXIES", " 172.30.57.10/32, 10.0.0.0/8 ")
+	cfg, err := Load()
+	if err != nil || len(cfg.TrustedProxies) != 2 || cfg.TrustedProxies[0].String() != "172.30.57.10/32" {
+		t.Fatalf("TrustedProxies = %v, %v", cfg.TrustedProxies, err)
+	}
+	for _, bad := range []string{"172.30.57.10", "nginx", "10.0.0.0/33"} {
+		t.Setenv("TRUSTED_PROXIES", bad)
+		if _, err := Load(); err == nil {
+			t.Errorf("TRUSTED_PROXIES=%q accepted (must be CIDRs)", bad)
+		}
+	}
+	t.Setenv("TRUSTED_PROXIES", "")
+	if cfg, err := Load(); err != nil || len(cfg.TrustedProxies) != 0 {
+		t.Fatalf("unset: %v %v, want no trusted proxy", cfg.TrustedProxies, err)
+	}
+}

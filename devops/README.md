@@ -4,14 +4,14 @@ Everything needed to run and operate FinCore locally.
 
 | Path | Purpose |
 |---|---|
-| `docker-compose.yml` | Local stack: PostgreSQL, migrate, API, worker, fincorectl; opt-in `monitoring` and `ai` profiles |
+| `docker-compose.yml` | Local stack: PostgreSQL, migrate, API, worker, fincorectl; opt-in `web`, `monitoring` and `ai` profiles. A fixed network (172.30.57.0/24) gives the dashboard proxy a known address to trust |
 | `.env.example` | Template for `devops/.env` (git-ignored) |
 | `docker/Dockerfile` | One distroless, non-root image with all four Go binaries |
 | `docker/postgres-init/` | First-boot script: the least-privilege database logins |
 | `monitoring/` | Prometheus, Alertmanager, Grafana: rules, tests, dashboards, runbook ([README](monitoring/README.md)) |
 | `scripts/gate.sh` | The phase gate: everything CI runs, in order ([TESTING](../docs/TESTING.md)) |
 | `scripts/smoke.sh` | Real binaries over HTTP on a fresh database |
-| `scripts/compose-check.sh`, `ai-check.sh`, `monitoring-check.sh` | The Compose stack checked as an operator would; shared helpers in `scripts/lib.sh` |
+| `scripts/compose-check.sh`, `ai-check.sh`, `monitoring-check.sh`, `web-check.sh` | The Compose stack checked as an operator would; shared helpers in `scripts/lib.sh` |
 | `scripts/monitoring-lint.sh` | Static monitoring checks (generated files, promtool, amtool) |
 | `scripts/loadtest.sh` | k6 load test and its report ([results](../docs/performance/README.md)) |
 
@@ -48,6 +48,7 @@ schema.
 | `api` | `8080` API, `9090` `/metrics` | `fincore_api` (member of `fincore_app`) |
 | `worker` | `9091` `/metrics` | `fincore_worker` (member of `fincore_app`) |
 | `ai` (profile `ai`) | `8090` API, `9094` `/metrics` | `fincore_ai_login` (member of `fincore_ai`, read-only) |
+| `web` (profile `web`) | `8081` dashboard; proxies `/api` | none (nginx, non-root; the API trusts its `X-Real-IP` via `TRUSTED_PROXIES`) |
 | `migrate` | — (exits) | `fincore` (schema owner) |
 | `postgres` | `5432` | — |
 

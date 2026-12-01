@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -77,17 +78,37 @@ func WriteInternalError(w http.ResponseWriter, r *http.Request, err error) {
 	WriteError(w, r, http.StatusInternalServerError, "INTERNAL", "An unexpected error occurred.")
 }
 
-// ClientIP returns the TCP peer address. Proxy headers such as
-// X-Forwarded-For are deliberately ignored until a trusted proxy exists.
+// trustedProxies are the networks whose X-Real-IP header is believed.
+// Set once at startup (SetTrustedProxies); empty means no proxy is trusted.
+var trustedProxies []netip.Prefix
+
+// SetTrustedProxies sets the reverse proxies (CIDRs) allowed to report the
+// client address in X-Real-IP. Call it before serving.
+func SetTrustedProxies(p []netip.Prefix) { trustedProxies = p }
+
+// ClientIP returns the client's address: the TCP peer, or, when the peer is a
+// trusted reverse proxy, the X-Real-IP it set. Any other proxy header, or an
+// X-Real-IP from anyone else, is ignored: clients could forge it to escape
+// per-IP limits or to put someone else's address in the audit log.
 func ClientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return ""
 	}
-	if net.ParseIP(host) == nil {
+	peer, err := netip.ParseAddr(host)
+	if err != nil {
 		return ""
 	}
-	return host
+	peer = peer.Unmap()
+	for _, p := range trustedProxies {
+		if p.Contains(peer) {
+			if real, err := netip.ParseAddr(r.Header.Get("X-Real-IP")); err == nil {
+				return real.Unmap().String()
+			}
+			break
+		}
+	}
+	return peer.String()
 }
 
 // ClientKey is the per-client key for IP-based limits: the IPv4 address, or

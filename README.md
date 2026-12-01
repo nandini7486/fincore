@@ -34,7 +34,7 @@ It is written in Go on PostgreSQL, with a read-only Python service for analytics
 | 8 | Prometheus, Grafana, alerts, SLOs | ✅ |
 | 9 | Read-only Python AI service; synthetic history; account profiles | ✅ |
 | 10 | Anomaly detection (Isolation Forest, reasons in words) | ✅ |
-| 11 | Live notifications (SSE) ✅; React dashboard | In progress |
+| 11 | Live notifications (SSE); React dashboard ([ADR 0015](docs/decisions/0015-dashboard.md)) | ✅ |
 | 12 | Webhooks | Planned |
 
 ## Problems this project tackles
@@ -141,8 +141,10 @@ docker compose -f devops/docker-compose.yml run --rm fincorectl user create -nam
 curl http://localhost:8080/readyz
 ```
 
-Add `--profile monitoring` for Prometheus, Alertmanager and Grafana
-(http://127.0.0.1:3000), and `--profile ai` for the AI service. See
+Add:
+- `--profile web` for the dashboard (http://127.0.0.1:8081; set a password with `fincorectl user set-password`)
+- `--profile monitoring` for Prometheus, Alertmanager and Grafana (http://127.0.0.1:3000)
+- `--profile ai` for the AI service See
 [devops/README.md](devops/README.md) for the image, start order, privileges
 and metrics.
 
@@ -186,6 +188,7 @@ curl -X POST -H "Authorization: Bearer <token>" -H 'Content-Type: application/js
 | `RECONCILE_INTERVAL` | `5m` | Worker reconciliation; `off` disables |
 | `WORKER_POLL_INTERVAL` | `1s` | Outbox polling |
 | `IDEMPOTENCY_CLEANUP_INTERVAL` | `1m` | Expired key cleanup |
+| `TRUSTED_PROXIES` | none | CIDRs of reverse proxies whose `X-Real-IP` is believed (Compose: the dashboard's nginx) |
 
 `fincorectl` commands:
 - `user create`
@@ -224,6 +227,7 @@ backend/
     testutil/testdb/                     throwaway test databases
   migrations/                            goose SQL migrations and schema tests
 ai-service/                              Python FastAPI analytics (src layout, uv)
+frontend/                                React + TypeScript dashboard (Vite), nginx image, Playwright tests
 devops/
   docker-compose.yml  docker/            image and Compose stack
   monitoring/                            Prometheus, Alertmanager, Grafana, runbook

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -84,6 +85,29 @@ func TestClientKey(t *testing.T) {
 		r.RemoteAddr = remote
 		if got := httpx.ClientKey(r); got != want {
 			t.Errorf("ClientKey(%q) = %q, want %q", remote, got, want)
+		}
+	}
+}
+
+func TestClientIPTrustsXRealIPOnlyFromTrustedProxies(t *testing.T) {
+	httpx.SetTrustedProxies([]netip.Prefix{netip.MustParsePrefix("172.18.0.0/16")})
+	t.Cleanup(func() { httpx.SetTrustedProxies(nil) })
+	for _, tc := range []struct{ peer, realIP, want string }{
+		{"172.18.0.5:5000", "203.0.113.9", "203.0.113.9"},          // from the proxy: believed
+		{"172.18.0.5:5000", "", "172.18.0.5"},                      // proxy sent none: the proxy itself
+		{"172.18.0.5:5000", "not an ip", "172.18.0.5"},             // garbage ignored
+		{"172.18.0.5:5000", "2001:db8::1", "2001:db8::1"},          // IPv6 client
+		{"198.51.100.7:5000", "203.0.113.9", "198.51.100.7"},       // anyone else: header ignored
+		{"[::ffff:172.18.0.5]:5000", "203.0.113.9", "203.0.113.9"}, // IPv4-mapped proxy address
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = tc.peer
+		if tc.realIP != "" {
+			r.Header.Set("X-Real-IP", tc.realIP)
+		}
+		r.Header.Set("X-Forwarded-For", "10.0.0.1") // never used
+		if got := httpx.ClientIP(r); got != tc.want {
+			t.Errorf("peer %s, X-Real-IP %q: ClientIP = %q, want %q", tc.peer, tc.realIP, got, tc.want)
 		}
 	}
 }
