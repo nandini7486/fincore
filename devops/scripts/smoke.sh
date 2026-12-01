@@ -215,9 +215,16 @@ req GET /api/v1/me "$ACCESS1"; expect "access token authenticates" 200 .auth_met
 req GET "/api/v1/accounts/$A" "$ACCESS1"; expect "access token reads alice's account" 200 .account_id "$A"
 req POST /api/v1/auth/refresh "" "{\"refresh_token\":\"$REFRESH1\"}"; expect "refresh rotates" 200 .token_type Bearer
 ACCESS2=$(jq -r .access_token <<<"$BODY"); REFRESH2=$(jq -r .refresh_token <<<"$BODY")
-req POST /api/v1/auth/refresh "" "{\"refresh_token\":\"$REFRESH1\"}"; expect "reusing the old refresh token -> 401" 401 .error.code REFRESH_TOKEN_REUSED
-req GET /api/v1/me "$ACCESS2"; expect "reuse ended every session (new access token revoked)" 401
-req POST /api/v1/auth/refresh "" "{\"refresh_token\":\"$REFRESH2\"}"; expect "reuse revoked the rotated refresh token" 401
+# Presenting REFRESH1 again within 30 s is a retry of a lost answer (ADR 0007).
+req POST /api/v1/auth/refresh "" "{\"refresh_token\":\"$REFRESH1\"}"; expect "retrying a refresh whose answer was lost -> 200" 200 .token_type Bearer
+ACCESS_R=$(jq -r .access_token <<<"$BODY"); REFRESH_R=$(jq -r .refresh_token <<<"$BODY")
+# REFRESH2 (the lost answer) was replaced: whoever presents it is a thief.
+req POST /api/v1/auth/refresh "" "{\"refresh_token\":\"$REFRESH2\"}"; expect "presenting the replaced refresh token -> reuse" 401 .error.code REFRESH_TOKEN_REUSED
+req GET /api/v1/me "$ACCESS_R"; expect "reuse ended every session (newest access token revoked)" 401
+req POST /api/v1/auth/refresh "" "{\"refresh_token\":\"$REFRESH_R\"}"; expect "reuse revoked the newest refresh token" 401
+req POST /api/v1/auth/login "" "$(login alice@smoke.test "$ALICE_PW")"; ACCESS4=$(jq -r .access_token <<<"$BODY"); REFRESH4=$(jq -r .refresh_token <<<"$BODY")
+req POST /api/v1/auth/logout "" "{\"refresh_token\":\"$REFRESH4\"}"; expect "sign out" 204
+req GET /api/v1/me "$ACCESS4"; expect "access token dies immediately after sign-out" 401
 req GET /api/v1/me "$ALICE"; expect "alice's API token is unaffected" 200 .auth_method api_token
 req POST /api/v1/auth/login "" "$(login alice@smoke.test "$ALICE_PW")"; ACCESS3=$(jq -r .access_token <<<"$BODY")
 req POST /api/v1/auth/logout-all "$ACCESS3"; expect "logout everywhere" 204

@@ -32,7 +32,23 @@ the same public API, with no special access.
    - Refreshes are single-flight: refresh tokens are single use, and two
      concurrent refreshes would look like theft and end every session
      (ADR 0007).
-   - Sign-out removes the token.
+   - **Sign-out** ends the tab at once and asks the server to end the
+     session (best effort: if the server cannot be reached, the token is
+     forgotten anyway). **Sign out everywhere** waits for the server, and on
+     failure says so and keeps the tab signed in. It must not look done when
+     it was not.
+   - **Generations:** every sign-in and sign-out starts a new one, and
+     answers to requests from an older one are dropped. A refresh that
+     answers after sign-out cannot sign the tab back in, and a request from
+     the previous user is never retried with the next user's token.
+   - **Duplicated tabs:** "Duplicate tab" copies `sessionStorage`, refresh
+     token included, and two tabs spending one token looks like theft. Each
+     page has a random holder ID stored next to the token. On load, a tab
+     asks over a `BroadcastChannel` whether the holder is still open (150 ms
+     wait). If it is, this tab is a copy: it drops the token and asks the
+     user to sign in.
+   - **Resuming after a reload:** only a refused session shows the sign-in
+     form, with the reason. A network failure offers "Try again" instead.
 5. **The live stream is read with `fetch`, not `EventSource`.**
    - The token stays in a header, out of URLs and logs.
    - The client reconnects with backoff and `Last-Event-ID`, and refreshes
@@ -69,6 +85,12 @@ the same public API, with no special access.
 - **No server-side rendering or routing.** Every path serves the one page.
   That is enough for a signed-in dashboard.
 
+- **Duplicate-tab detection needs the original to answer.** A tab the
+  browser has frozen in the background, or a browser without
+  `BroadcastChannel`, does not answer within 150 ms. The copy then keeps
+  the token. Whichever tab refreshes second, more than 30 s after the first
+  (the ADR 0007 retry window), ends every session, as before this check.
+
 ## Tests
 
 - **Unit:** money rules, the SSE parser at every possible chunk boundary,
@@ -78,12 +100,21 @@ the same public API, with no special access.
   - login, and sending money with key reuse across a `503`
   - a `422` shown with its reason
   - a live notification shown once, with the balance reloaded
-  - sign-out forgets the token
+  - sign-out forgets the token and stops the live stream
+  - sign-in and sign-out races (`signout.test.ts`): a refresh or sign-in
+    answering after sign-out, a previous user's request answered with `401`
+    after the next user signs in, an unreachable server, sign out
+    everywhere failing, signing out twice, and duplicated tabs
 - **End to end** (`web-check.sh`, real containers, Playwright with two
   browsers):
   - a payment appears live in the receiver's open dashboard
   - a refused payment shows its reason
-  - a reload keeps the session; "sign out everywhere" ends it
+  - a reload keeps the session; "sign out everywhere" ends it, including an
+    open dashboard on another device, without a reload
+  - a lost refresh answer followed by a reload, a duplicated tab, tokens
+    dead the moment the tab signs out, and an unreachable server on reload
+  - afterwards, no `auth.refresh_reuse` in the audit log: no browser
+    session was mistaken for a stolen one
   - CSP, SPA routing, unbuffered streaming through nginx, and the real
     client address through the proxy
   - Negative controls: trusting no proxy, and trusting everyone, each fail

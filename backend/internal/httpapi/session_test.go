@@ -208,6 +208,7 @@ func TestRefreshReuseEndsEverySession(t *testing.T) {
 	_, phone := m.login(t, "alice@example.com", alicePassword)
 	_, laptop := m.login(t, "alice@example.com", alicePassword) // another device
 	_, rotated := m.refresh(t, phone.RefreshToken)
+	m.pastRetryWindow(t)
 
 	rec, _ := m.refresh(t, phone.RefreshToken) // the copied, already-used token
 	wantError(t, rec, http.StatusUnauthorized, "REFRESH_TOKEN_REUSED")
@@ -235,12 +236,22 @@ func TestRefreshReuseEndsEverySession(t *testing.T) {
 	}
 }
 
-// N simultaneous refreshes with one token: exactly one wins, the rest are
-// reuse, and the session ends (strict by design, ADR 0007).
+// pastRetryWindow ages every spent refresh token beyond the retry window,
+// so presenting one again is a reuse rather than a retry.
+func (m *moneyEnv) pastRetryWindow(t *testing.T) {
+	t.Helper()
+	m.owner(t, `UPDATE refresh_tokens SET used_at = used_at - interval '1 minute' WHERE used_at IS NOT NULL`)
+}
+
+// N simultaneous refreshes with one token (a client retrying a request it
+// thinks was lost): each is served in turn, exactly one token stays usable,
+// and every token handed out before it now counts as spent: presenting one
+// is a reuse that ends the session.
 func TestConcurrentRefreshWithOneToken(t *testing.T) {
 	m, _ := sessionEnv(t, httpapi.Limits{})
 	_, tk := m.login(t, "alice@example.com", alicePassword)
 	const n = 8
+	got := make([]tokens, n)
 	codes := make([]int, n)
 	var wg sync.WaitGroup
 	start := make(chan struct{})
@@ -249,27 +260,35 @@ func TestConcurrentRefreshWithOneToken(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			rec, _ := m.refresh(t, tk.RefreshToken)
+			var rec *httptest.ResponseRecorder
+			rec, got[i] = m.refresh(t, tk.RefreshToken)
 			codes[i] = rec.Code
 		}()
 	}
 	close(start)
 	wg.Wait()
-	ok := 0
 	for _, c := range codes {
-		switch c {
-		case http.StatusOK:
-			ok++
-		case http.StatusUnauthorized:
-		default:
-			t.Fatalf("unexpected status %d in %v", c, codes)
+		if c != http.StatusOK {
+			t.Fatalf("concurrent retries within the window = %v, want all 200", codes)
 		}
 	}
-	if ok != 1 {
-		t.Fatalf("%d of %d concurrent refreshes succeeded, want exactly 1: %v", ok, n, codes)
+	if live := m.count(t, `SELECT count(*) FROM refresh_tokens WHERE revoked_at IS NULL AND used_at IS NULL`); live != 1 {
+		t.Fatalf("%d usable refresh tokens, want exactly 1", live)
 	}
-	if active := m.count(t, `SELECT count(*) FROM refresh_tokens WHERE revoked_at IS NULL AND used_at IS NULL`); active != 0 {
-		t.Fatalf("%d usable refresh tokens remain after a concurrent reuse, want 0", active)
+	var stale string
+	for _, g := range got {
+		if m.count(t, `SELECT count(*) FROM refresh_tokens WHERE token_hash = $1 AND used_at IS NOT NULL`, auth.HashToken(g.RefreshToken)) == 1 {
+			stale = g.RefreshToken
+			break
+		}
+	}
+	if stale == "" {
+		t.Fatal("no handed-out token was spent")
+	}
+	rec, _ := m.refresh(t, stale)
+	wantError(t, rec, http.StatusUnauthorized, "REFRESH_TOKEN_REUSED")
+	if live := m.count(t, `SELECT count(*) FROM refresh_tokens WHERE revoked_at IS NULL`); live != 0 {
+		t.Fatalf("%d live refresh tokens after a reuse, want 0", live)
 	}
 }
 

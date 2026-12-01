@@ -16,9 +16,14 @@ import (
 )
 
 const (
-	// RefreshTokenTTL is how long an unused refresh token stays valid.
+	// RefreshTokenTTL is how long a session lasts after sign-in. Refreshing
+	// does not extend it: every token of a session expires at the same time.
 	RefreshTokenTTL = 30 * 24 * time.Hour
-	refreshPrefix   = "fcr_"
+	// RefreshRetryWindow is how long a spent refresh token may be presented
+	// again without counting as theft, so a refresh whose answer was lost
+	// (page reload, dropped connection) can be retried. See Refresh.
+	RefreshRetryWindow = 30 * time.Second
+	refreshPrefix      = "fcr_"
 )
 
 var (
@@ -77,31 +82,42 @@ func Login(ctx context.Context, p db.Pool, s *Signer, email, password string) (T
 	var t Tokens
 	err = db.WithTx(ctx, p, func(tx pgx.Tx) error {
 		var err error
-		t, err = issue(ctx, tx, s, userID, ver, "")
+		t, err = issue(ctx, tx, s, userID, ver, session{})
 		return err
 	})
 	return t, err
 }
 
-// issue creates a refresh token in family (a new family if "") and an
-// access token for the user.
-func issue(ctx context.Context, tx pgx.Tx, s *Signer, userID string, ver int, family string) (Tokens, error) {
+// session identifies a refresh token family and when it ends. The zero
+// value means "start a new one".
+type session struct {
+	family  string
+	expires time.Time
+}
+
+// issue creates a refresh token in the session (a new session if zero) and
+// an access token for the user that carries the session ID.
+func issue(ctx context.Context, tx pgx.Tx, s *Signer, userID string, ver int, in session) (Tokens, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return Tokens{}, err
 	}
 	refresh := refreshPrefix + base64.RawURLEncoding.EncodeToString(raw)
 	t := Tokens{RefreshToken: refresh, UserID: userID}
+	var expires *time.Time
+	if in.family != "" {
+		expires = &in.expires
+	}
 	err := tx.QueryRow(ctx, `
 		INSERT INTO refresh_tokens (user_id, family_id, token_hash, expires_at)
-		VALUES ($1, coalesce(nullif($2, '')::uuid, gen_random_uuid()), $3, now() + $4::interval)
+		VALUES ($1, coalesce(nullif($2, '')::uuid, gen_random_uuid()), $3, coalesce($4, now() + $5::interval))
 		RETURNING family_id, expires_at`,
-		userID, family, HashToken(refresh), fmt.Sprintf("%d seconds", int(RefreshTokenTTL.Seconds())),
+		userID, in.family, HashToken(refresh), expires, fmt.Sprintf("%d seconds", int(RefreshTokenTTL.Seconds())),
 	).Scan(&t.FamilyID, &t.RefreshExpiresAt)
 	if err != nil {
 		return Tokens{}, fmt.Errorf("insert refresh token: %w", err)
 	}
-	t.AccessToken, t.AccessExpiresAt, err = s.Issue(userID, ver)
+	t.AccessToken, t.AccessExpiresAt, err = s.Issue(userID, ver, t.FamilyID)
 	return t, err
 }
 
@@ -113,19 +129,24 @@ func StartSession(ctx context.Context, tx pgx.Tx, s *Signer, userID string) (Tok
 	if err := tx.QueryRow(ctx, `SELECT auth_version FROM users WHERE id = $1`, userID).Scan(&ver); err != nil {
 		return Tokens{}, fmt.Errorf("load user: %w", err)
 	}
-	return issue(ctx, tx, s, userID, ver, "")
+	return issue(ctx, tx, s, userID, ver, session{})
 }
 
 // Refresh exchanges a refresh token for a new access token and a new
-// refresh token (rotation). The old one can never be used again: if it is
-// presented a second time, it was copied, and every session of the user is
-// ended (RevokeAll: all refresh tokens revoked, auth_version bumped). Only
-// revoking the family would leave whoever used the stolen token first with
-// a valid access token for up to 15 minutes. ErrRefreshTokenReused.
+// refresh token in the same session (rotation). The session's expiry does
+// not move.
 //
-// Two concurrent refreshes with the same token are treated the same way:
-// one succeeds, the other is a reuse and revokes the family. Strict by
-// design (ADR 0007); a client must not share one refresh token.
+// A spent token presented again was copied, and every session of the user
+// is ended (RevokeAll: all refresh tokens revoked, auth_version bumped).
+// ErrRefreshTokenReused. Only revoking the session would leave whoever used
+// the stolen token first with a valid access token.
+//
+// One exception keeps a lost answer from logging the user out everywhere:
+// within RefreshRetryWindow of its use, a spent token may be presented again
+// (the client reloaded, or the connection dropped, before it stored the new
+// token). The session's current token is then marked spent and a new one
+// issued. Theft is still detected: if whoever holds the token marked spent
+// presents it, that is a reuse. ADR 0007 has the trade-off.
 func Refresh(ctx context.Context, p db.Pool, s *Signer, refresh string) (Tokens, error) {
 	if !strings.HasPrefix(refresh, refreshPrefix) || len(refresh) > 100 {
 		return Tokens{}, ErrInvalidRefreshToken
@@ -133,53 +154,61 @@ func Refresh(ctx context.Context, p db.Pool, s *Signer, refresh string) (Tokens,
 	var t Tokens
 	var outcome error
 	err := db.WithTx(ctx, p, func(tx pgx.Tx) error {
-		var userID, family string
-		// Lock the user row first, as RevokeAll does. Without it, a logout-all
-		// or password change that runs at the same moment misses the token
-		// inserted here, and the session survives it.
+		// Lock the user row first, as RevokeAll and Logout do. Without it, a
+		// sign-out that runs at the same moment misses the token inserted
+		// here, and the session survives it.
+		var userID string
 		err := tx.QueryRow(ctx, `
 			SELECT u.id FROM refresh_tokens t JOIN users u ON u.id = t.user_id
 			WHERE t.token_hash = $1 FOR UPDATE OF u`, HashToken(refresh)).Scan(&userID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("lock user: %w", err)
-		}
-		err = tx.QueryRow(ctx, `
-			UPDATE refresh_tokens SET used_at = now()
-			WHERE token_hash = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > now()
-			RETURNING user_id, family_id`, HashToken(refresh)).Scan(&userID, &family)
-		if err == nil {
-			var ver int
-			if err := tx.QueryRow(ctx, `SELECT auth_version FROM users WHERE id = $1`, userID).Scan(&ver); err != nil {
-				return fmt.Errorf("load user: %w", err)
-			}
-			t, err = issue(ctx, tx, s, userID, ver, family)
-			return err
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("rotate refresh token: %w", err)
-		}
-		// Not usable. Find out why: a used, unrevoked token is a reuse.
-		var usedAt, revokedAt *time.Time
-		err = tx.QueryRow(ctx, `
-			SELECT user_id, family_id, used_at, revoked_at FROM refresh_tokens WHERE token_hash = $1`,
-			HashToken(refresh)).Scan(&userID, &family, &usedAt, &revokedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			outcome = ErrInvalidRefreshToken
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("inspect refresh token: %w", err)
+			return fmt.Errorf("lock user: %w", err)
 		}
-		t.UserID, t.FamilyID = userID, family
-		if usedAt != nil && revokedAt == nil {
+		var in session
+		var used, revoked, expired, retry bool
+		err = tx.QueryRow(ctx, `
+			SELECT family_id, expires_at, used_at IS NOT NULL, revoked_at IS NOT NULL, expires_at <= now(),
+			       coalesce(used_at > now() - $2::interval AND replaced_at IS NULL, false)
+			FROM refresh_tokens WHERE token_hash = $1`,
+			HashToken(refresh), fmt.Sprintf("%d milliseconds", RefreshRetryWindow.Milliseconds()),
+		).Scan(&in.family, &in.expires, &used, &revoked, &expired, &retry)
+		if err != nil {
+			return fmt.Errorf("read refresh token: %w", err)
+		}
+		t.UserID, t.FamilyID = userID, in.family
+		switch {
+		case revoked:
+			outcome = ErrInvalidRefreshToken
+			return nil
+		case used && !retry: // even after expiry: a late reuse is still theft
 			if err := RevokeAll(ctx, tx, userID); err != nil {
 				return err
 			}
 			outcome = ErrRefreshTokenReused
 			return nil // commit the revocation
+		case expired:
+			outcome = ErrInvalidRefreshToken
+			return nil
 		}
-		outcome = ErrInvalidRefreshToken
-		return nil
+		// Spend the presented token. On a retry, also spend the session's
+		// current token, which the lost answer carried, and mark it replaced
+		// so that presenting it later counts as a reuse.
+		if _, err := tx.Exec(ctx, `
+			UPDATE refresh_tokens SET used_at = now(),
+			       replaced_at = CASE WHEN token_hash <> $2 THEN now() END
+			WHERE family_id = $1 AND used_at IS NULL AND revoked_at IS NULL`, in.family, HashToken(refresh)); err != nil {
+			return fmt.Errorf("spend refresh token: %w", err)
+		}
+		var ver int
+		if err := tx.QueryRow(ctx, `SELECT auth_version FROM users WHERE id = $1`, userID).Scan(&ver); err != nil {
+			return fmt.Errorf("load user: %w", err)
+		}
+		t, err = issue(ctx, tx, s, userID, ver, in)
+		return err
 	})
 	if err != nil {
 		return Tokens{}, err
@@ -187,25 +216,39 @@ func Refresh(ctx context.Context, p db.Pool, s *Signer, refresh string) (Tokens,
 	return t, outcome
 }
 
-// Logout revokes the session (family) the refresh token belongs to. It
+// Logout ends the session the refresh token belongs to: its refresh tokens
+// are revoked, and its access tokens stop working on their next request. It
 // reports whether this call revoked anything (false for an unknown or
-// already revoked session, so repeating a logout writes no more audit rows),
+// already ended session, so repeating a logout writes no more audit rows),
 // but callers answer the same either way so logout is not an oracle.
-func Logout(ctx context.Context, q db.DBTX, refresh string) (userID string, revoked bool, err error) {
+func Logout(ctx context.Context, p db.Pool, refresh string) (userID string, revoked bool, err error) {
 	if !strings.HasPrefix(refresh, refreshPrefix) || len(refresh) > 100 {
 		return "", false, nil
 	}
-	err = q.QueryRow(ctx, `
-		WITH r AS (UPDATE refresh_tokens SET revoked_at = now()
-		           WHERE family_id = (SELECT family_id FROM refresh_tokens WHERE token_hash = $1)
-		             AND revoked_at IS NULL
-		           RETURNING user_id)
-		SELECT user_id FROM r LIMIT 1`, HashToken(refresh)).Scan(&userID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("logout: %w", err)
+	err = db.WithTx(ctx, p, func(tx pgx.Tx) error {
+		// Lock the user row as Refresh does, so a refresh running at the same
+		// moment either finishes first (and its token is revoked here) or
+		// sees the session already ended.
+		var family string
+		err := tx.QueryRow(ctx, `
+			SELECT u.id, t.family_id FROM refresh_tokens t JOIN users u ON u.id = t.user_id
+			WHERE t.token_hash = $1 FOR UPDATE OF u`, HashToken(refresh)).Scan(&userID, &family)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("lock user: %w", err)
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE refresh_tokens SET revoked_at = now() WHERE family_id = $1 AND revoked_at IS NULL`, family)
+		if err != nil {
+			return fmt.Errorf("logout: %w", err)
+		}
+		revoked = tag.RowsAffected() > 0
+		return nil
+	})
+	if err != nil || !revoked {
+		return "", false, err
 	}
 	return userID, true, nil
 }
@@ -253,28 +296,34 @@ func SetPassword(ctx context.Context, tx pgx.Tx, userID, password string) error 
 	return RevokeAll(ctx, tx, userID)
 }
 
-// LookupByAccessToken verifies a JWT access token and loads its user. A
-// token whose "ver" no longer matches users.auth_version (logout-all,
-// password change) is ErrUnknownToken.
+// LookupByAccessToken verifies a JWT access token and loads its user. The
+// token is ErrUnknownToken when its "ver" no longer matches
+// users.auth_version (logout-all, password change) or its session has ended
+// (signed out, or past its expiry).
 func LookupByAccessToken(ctx context.Context, q db.DBTX, s *Signer, token string) (Identity, error) {
 	if s == nil {
 		return Identity{}, ErrUnknownToken
 	}
-	userID, ver, err := s.Verify(token)
-	if err != nil {
+	a, err := s.Verify(token)
+	if err != nil || !isUUID(a.SessionID) {
 		return Identity{}, ErrUnknownToken
 	}
 	var id Identity
 	var current int
-	err = q.QueryRow(ctx, `SELECT id, name, email, role, auth_version FROM users WHERE id = $1`, userID).
-		Scan(&id.UserID, &id.Name, &id.Email, &id.Role, &current)
+	var live bool
+	err = q.QueryRow(ctx, `
+		SELECT u.id, u.name, u.email, u.role, u.auth_version,
+		       EXISTS (SELECT 1 FROM refresh_tokens t
+		               WHERE t.family_id = $2 AND t.user_id = u.id AND t.revoked_at IS NULL AND t.expires_at > now())
+		FROM users u WHERE u.id = $1`, a.UserID, a.SessionID).
+		Scan(&id.UserID, &id.Name, &id.Email, &id.Role, &current, &live)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Identity{}, ErrUnknownToken
 	}
 	if err != nil {
 		return Identity{}, fmt.Errorf("lookup user: %w", err)
 	}
-	if current != ver {
+	if current != a.Ver || !live {
 		return Identity{}, ErrUnknownToken
 	}
 	id.AuthMethod = AuthAccessToken
@@ -290,4 +339,22 @@ func DeleteExpiredRefreshTokens(ctx context.Context, q db.DBTX, keep time.Durati
 		return 0, fmt.Errorf("delete expired refresh tokens: %w", err)
 	}
 	return tag.RowsAffected(), nil
+}
+
+// isUUID reports whether v is a UUID in its canonical text form.
+func isUUID(v string) bool {
+	if len(v) != 36 {
+		return false
+	}
+	for i, c := range v {
+		switch {
+		case i == 8 || i == 13 || i == 18 || i == 23:
+			if c != '-' {
+				return false
+			}
+		case !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'):
+			return false
+		}
+	}
+	return true
 }

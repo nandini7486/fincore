@@ -8,7 +8,10 @@
 #   - the notification stream passes through nginx unbuffered;
 #   - Playwright drives two real browsers: a payment from one appears live
 #     in the other, a refused payment shows its reason, sessions survive a
-#     reload and end with "sign out everywhere".
+#     reload and end with "sign out everywhere";
+#   - sign-in and sign-out edge cases in a real browser: a lost refresh
+#     answer, a duplicated tab, tokens dead at sign-out, an unreachable
+#     server on reload. None may look like token theft to the server.
 #
 # Usage: devops/scripts/web-check.sh      (about 2 minutes)
 # Requires: docker (with compose), curl, jq, uuidgen, node/npm (Playwright).
@@ -42,9 +45,11 @@ ADMIN=$(api_token Admin admin@web.test ADMIN)
 ALICE=$(api_token Alice alice@web.test USER)
 BOB=$(api_token Bob bob@web.test USER)
 CAROL=$(api_token Carol carol@web.test USER)
-ALICE_PW="plum river quiet orbit" BOB_PW="seven lanterns over the bay"
+api_token Dave dave@web.test USER >/dev/null
+ALICE_PW="plum river quiet orbit" BOB_PW="seven lanterns over the bay" DAVE_PW="copper kites drift north"
 set_password alice@web.test "$ALICE_PW"
 set_password bob@web.test "$BOB_PW"
+set_password dave@web.test "$DAVE_PW"
 req POST /api/v1/accounts "$ALICE"; ALICE_ACCT=$(jq -r .account_id <<<"$BODY")
 req POST /api/v1/accounts "$BOB"; BOB_ACCT=$(jq -r .account_id <<<"$BODY")
 req POST /api/v1/accounts "$CAROL"; CAROL_ACCT=$(jq -r .account_id <<<"$BODY")
@@ -73,8 +78,11 @@ kill "$STREAM" 2>/dev/null || true; wait "$STREAM" 2>/dev/null || true
 
 echo "== Playwright: two browsers on the real stack"
 E2E=$(cd "$ROOT/frontend" && WEB_URL="$WEB" ALICE_EMAIL=alice@web.test ALICE_PASSWORD="$ALICE_PW" ALICE_ACCT="$ALICE_ACCT" \
-  BOB_EMAIL=bob@web.test BOB_PASSWORD="$BOB_PW" BOB_ACCT="$BOB_ACCT" npx playwright test 2>&1; echo "exit=$?")
+  BOB_EMAIL=bob@web.test BOB_PASSWORD="$BOB_PW" BOB_ACCT="$BOB_ACCT" \
+  DAVE_EMAIL=dave@web.test DAVE_PASSWORD="$DAVE_PW" npx playwright test 2>&1; echo "exit=$?")
 printf '%s\n' "$E2E" | grep -E "✓|✘|passed|failed|Error" | sed 's/^/        /' || true
 check "every browser test passed" 'grep -q "exit=0" <<<"$E2E" && grep -qE "[0-9]+ passed" <<<"$E2E" && ! grep -qE "[0-9]+ failed" <<<"$E2E"'
+check "no browser session was mistaken for a stolen one (no auth.refresh_reuse)" \
+  '[ "$(owner_sql "SELECT count(*) FROM audit_log WHERE action = '"'"'auth.refresh_reuse'"'"'")" = 0 ]'
 
 finish web-check

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type Account, type Me, type Notification, type Session } from "../lib/api";
+import { api, ApiError, type Account, type Me, type Notification, type Session } from "../lib/api";
 import { followNotifications, type StreamState } from "../lib/stream";
 import { Accounts } from "./Accounts";
 import { History } from "./History";
@@ -14,7 +14,23 @@ export function Dashboard({ session, me }: { session: Session; me: Me }) {
   const [stream, setStream] = useState<StreamState>("connecting");
   const [version, setVersion] = useState(0); // bumps when money moved: reload balances and history
 
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
+
   const reload = useCallback(() => setVersion((v) => v + 1), []);
+
+  // Signing out of every device must not look done when it was not: on
+  // failure the tab stays signed in and says so.
+  async function signOutEverywhere() {
+    setSigningOut(true);
+    setSignOutError(null);
+    try {
+      await session.logout(true);
+    } catch (e) {
+      setSignOutError((e instanceof ApiError ? e.message : "Could not reach FinCore.") + " Other devices are still signed in; try again.");
+      setSigningOut(false);
+    }
+  }
 
   useEffect(() => {
     let current = true;
@@ -45,9 +61,10 @@ export function Dashboard({ session, me }: { session: Session; me: Me }) {
         <strong>FinCore</strong>
         <span className={`live ${stream}`} title="Live notifications">{stream === "live" ? "● Live" : stream === "stopped" ? "○ Offline" : "○ Connecting…"}</span>
         <span className="who">{me.name} ({me.email})</span>
-        <button className="link" onClick={() => void session.logout()}>Sign out</button>
-        <button className="link" onClick={() => void session.logout(true)}>Sign out everywhere</button>
+        <button className="link" disabled={signingOut} onClick={() => void session.logout()}>Sign out</button>
+        <button className="link" disabled={signingOut} onClick={() => void signOutEverywhere()}>Sign out everywhere</button>
       </header>
+      {signOutError && <p role="alert" className="error banner">{signOutError}</p>}
       <main className="grid">
         <section>
           <Accounts session={session} accounts={accounts} selected={selected} onSelect={setSelected} onOpened={reload} />

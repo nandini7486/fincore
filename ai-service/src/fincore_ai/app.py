@@ -194,10 +194,15 @@ def create_app(
             ) from None
         with pool.connection() as conn:
             row = conn.execute(
-                "SELECT role, auth_version FROM ai_users WHERE id = %s", (claims.user_id,)
+                """SELECT u.role, u.auth_version,
+                          EXISTS (SELECT 1 FROM ai_live_sessions s
+                                  WHERE s.session_id = %s AND s.user_id = u.id)
+                   FROM ai_users u WHERE u.id = %s""",
+                (claims.session_id, claims.user_id),
             ).fetchone()
-        # Unknown user or a revoked token version: same answer as a bad token.
-        if row is None or row[1] != claims.version:
+        # Unknown user, a revoked token version or an ended session: same
+        # answer as a bad token.
+        if row is None or row[1] != claims.version or not row[2]:
             raise ApiError(
                 401,
                 "UNAUTHENTICATED",

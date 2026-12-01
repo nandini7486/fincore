@@ -6,7 +6,7 @@ from typing import Any
 
 import psycopg
 import pytest
-from conftest import make_user
+from conftest import make_user, session_id
 from fastapi.testclient import TestClient
 from prometheus_client import CollectorRegistry
 
@@ -125,6 +125,38 @@ def test_revocation_applies_immediately(
     owner.execute("UPDATE users SET auth_version = auth_version + 1 WHERE id = %s", (admin,))
     assert get(client, URL, token).status_code == 401
     assert get(client, URL, mint(admin, ver=2)).status_code == 200
+
+
+def test_sign_out_applies_immediately(
+    client: TestClient, seeded: dict[str, Any], mint: Any, owner: psycopg.Connection[Any]
+) -> None:
+    """Signing out in the Go API revokes the session's refresh tokens; its
+    access tokens must stop working here too, at once."""
+    admin = make_user(owner, "ADMIN")
+    token = mint(admin)
+    assert get(client, URL, token).status_code == 200
+    owner.execute("UPDATE refresh_tokens SET revoked_at = now() WHERE user_id = %s", (admin,))
+    assert get(client, URL, token).status_code == 401
+
+
+def test_expired_session_is_refused(
+    client: TestClient, seeded: dict[str, Any], mint: Any, owner: psycopg.Connection[Any]
+) -> None:
+    admin = make_user(owner, "ADMIN")
+    owner.execute(
+        "UPDATE refresh_tokens SET expires_at = now() - interval '1 second',"
+        " created_at = now() - interval '2 days' WHERE user_id = %s",
+        (admin,),
+    )
+    assert get(client, URL, mint(admin)).status_code == 401
+
+
+def test_another_users_session_is_refused(
+    client: TestClient, seeded: dict[str, Any], mint: Any, owner: psycopg.Connection[Any]
+) -> None:
+    admin, other = make_user(owner, "ADMIN"), make_user(owner)
+    assert get(client, URL, mint(admin, sid=session_id(other))).status_code == 401
+    assert get(client, URL, mint(admin, sid="00000000-0000-4000-8000-000000000000")).status_code == 401
 
 
 def test_role_is_read_live(client: TestClient, mint: Any, owner: psycopg.Connection[Any]) -> None:

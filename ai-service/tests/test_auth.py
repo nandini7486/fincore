@@ -30,6 +30,7 @@ def good_claims(**over: Any) -> dict[str, Any]:
         "aud": ["fincore-api"],
         "sub": "11111111-2222-4333-8444-555555555555",
         "ver": 1,
+        "sid": "66666666-7777-4888-9999-000000000000",
         "iat": now,
         "nbf": now,
         "exp": now + 600,
@@ -44,8 +45,9 @@ def good_claims(**over: Any) -> dict[str, Any]:
 
 
 def test_valid_token(keys: dict[str, Any], mint: Any) -> None:
-    claims = Verifier(keys["public_b64"]).verify(mint("11111111-2222-4333-8444-555555555555", ver=3))
-    assert (claims.user_id, claims.version) == ("11111111-2222-4333-8444-555555555555", 3)
+    sid = "66666666-7777-4888-9999-000000000000"
+    claims = Verifier(keys["public_b64"]).verify(mint(UID, ver=3, sid=sid))
+    assert (claims.user_id, claims.version, claims.session_id) == (UID, 3, sid)
 
 
 def test_leeway(keys: dict[str, Any], mint: Any) -> None:
@@ -95,6 +97,9 @@ def hostile(keys: dict[str, Any]) -> dict[str, str]:
         "version zero": enc(good_claims(ver=0)),
         "version as string": enc(good_claims(ver="1")),
         "version as boolean": enc(good_claims(ver=True)),
+        "no session": enc(good_claims(sid=None)),
+        "session not a UUID": enc(good_claims(sid="not-a-session")),
+        "session as number": enc(good_claims(sid=7)),
         "two segments": h + "." + p,
         "garbage": "not.a.jwt",
         "empty": "",
@@ -124,6 +129,9 @@ HOSTILE_NAMES = [
     "version zero",
     "version as string",
     "version as boolean",
+    "no session",
+    "session not a UUID",
+    "session as number",
     "two segments",
     "garbage",
     "empty",

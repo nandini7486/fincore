@@ -16,6 +16,8 @@ WRITES = [
     "DELETE FROM ai_payments",
     "UPDATE ai_users SET role = 'ADMIN'",
     "UPDATE ai_users SET auth_version = 1",
+    "DELETE FROM ai_live_sessions",
+    "UPDATE refresh_tokens SET revoked_at = NULL",
     "INSERT INTO payments (id) VALUES (gen_random_uuid())",
     "UPDATE accounts SET balance = balance + 100",
     "DELETE FROM ledger_entries",
@@ -98,12 +100,13 @@ def test_views_expose_no_personal_or_secret_columns(database: dict[str, str]) ->
         },
         "ai_accounts": {"id", "type", "status", "currency", "created_at"},
         "ai_users": {"id", "role", "auth_version"},
+        "ai_live_sessions": {"session_id", "user_id"},
     }
 
 
 def test_views_can_be_read(database: dict[str, str], owner: psycopg.Connection[Any]) -> None:
     with psycopg.connect(database["ai"]) as conn:
-        for view in ("ai_payments", "ai_accounts", "ai_users"):
+        for view in ("ai_payments", "ai_accounts", "ai_users", "ai_live_sessions"):
             conn.execute(f"SELECT count(*) FROM {view}")  # noqa: S608 (fixed list)
         # sessions default to read-only
         row = conn.execute("SHOW transaction_read_only").fetchone()
@@ -144,3 +147,10 @@ def test_pool_sessions_are_read_only_bounded_and_utc(
         pool.close()
         owner.execute(f'DROP ROLE IF EXISTS "{login}"')
     assert got == {"transaction_read_only": "on", "statement_timeout": "5s", "TimeZone": "UTC"}
+
+
+def test_token_hashes_cannot_be_read(database: dict[str, str]) -> None:
+    """The service learns which sessions are live, never a token hash."""
+    with psycopg.connect(database["ai"]) as conn, pytest.raises(psycopg.Error) as e:
+        conn.execute("SELECT token_hash FROM refresh_tokens")
+    assert e.value.sqlstate == "42501"

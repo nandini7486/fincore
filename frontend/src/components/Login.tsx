@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { api, ApiError, type Me, type Session } from "../lib/api";
 
-export function Login({ session, onSignedIn }: { session: Session; onSignedIn: (me: Me) => void }) {
+export function Login({ session, notice, onSignedIn }: { session: Session; notice?: string | null; onSignedIn: (me: Me) => void }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -25,6 +25,7 @@ export function Login({ session, onSignedIn }: { session: Session; onSignedIn: (
     <main className="centre">
       <form className="card login" onSubmit={submit}>
         <h1>FinCore</h1>
+        {notice && !error && <p role="status" className="notice">{notice}</p>}
         <label>
           Email
           <input type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />

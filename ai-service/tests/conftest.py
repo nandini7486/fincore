@@ -15,6 +15,7 @@ import pathlib
 import secrets
 import subprocess
 import time
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -104,6 +105,7 @@ def mint(keys: dict[str, Any]) -> Any:
             "aud": ["fincore-api"],
             "sub": sub,
             "ver": ver,
+            "sid": session_id(sub),
             "iat": now,
             "nbf": now,
             "exp": now + 900,
@@ -132,13 +134,25 @@ def client(database: dict[str, str], keys: dict[str, Any]) -> Iterator[TestClien
         yield c
 
 
+def session_id(user_id: str) -> str:
+    """The session tokens minted for user_id name (mint's default "sid")."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "fincore-test-session:" + user_id))
+
+
 def make_user(owner: psycopg.Connection[Any], role: str = "USER") -> str:
+    """A user with one live session, as a sign-in leaves them."""
     row = owner.execute(
         "INSERT INTO users (name, email, role, api_token_hash) VALUES (%s, %s, %s, %s) RETURNING id",
         ("Test", f"{secrets.token_hex(6)}@example.com", role, secrets.token_bytes(32)),
     ).fetchone()
     assert row is not None
-    return str(row[0])
+    user_id = str(row[0])
+    owner.execute(
+        "INSERT INTO refresh_tokens (user_id, family_id, token_hash, expires_at)"
+        " VALUES (%s, %s, %s, now() + interval '1 day')",
+        (user_id, session_id(user_id), secrets.token_bytes(32)),
+    )
+    return user_id
 
 
 # Generated history, shared by the profile and anomaly tests: loaded

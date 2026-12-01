@@ -4,7 +4,8 @@ The AI service can check a token but can never mint one: it holds the
 Ed25519 *public* key. The same rules as the Go API apply: algorithm pinned
 to EdDSA, key id, issuer, audience, exp/nbf/iat with 30 s leeway, and the
 token's "ver" must equal users.auth_version (logout-all and password changes
-revoke immediately). API tokens (fct_...) are not accepted here.
+revoke immediately), and its session ("sid") must still be live (sign-out
+ends it). API tokens (fct_...) are not accepted here.
 """
 
 import base64
@@ -20,9 +21,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 ISSUER = "fincore"
 AUDIENCE = "fincore-api"
 LEEWAY_SECONDS = 30
-USER_ID = re.compile(
+UUID = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-)  # as the Go API issues it
+)  # user and session IDs, as the Go API issues them
 
 
 class InvalidToken(Exception):
@@ -33,6 +34,7 @@ class InvalidToken(Exception):
 class Claims:
     user_id: str
     version: int
+    session_id: str
 
 
 class Verifier:
@@ -65,14 +67,16 @@ class Verifier:
             )
         except jwt.PyJWTError as e:
             raise InvalidToken(str(e)) from e
-        sub, ver = claims.get("sub"), claims.get("ver")
+        sub, ver, sid = claims.get("sub"), claims.get("ver"), claims.get("sid")
         # bool is an int subclass in Python: reject true/false explicitly.
         if (
             not isinstance(sub, str)
-            or not USER_ID.fullmatch(sub)
+            or not UUID.fullmatch(sub)
             or not isinstance(ver, int)
             or isinstance(ver, bool)
             or ver < 1
+            or not isinstance(sid, str)
+            or not UUID.fullmatch(sid)
         ):
-            raise InvalidToken("invalid sub or ver")
-        return Claims(user_id=sub, version=ver)
+            raise InvalidToken("invalid sub, ver or sid")
+        return Claims(user_id=sub, version=ver, session_id=sid)
