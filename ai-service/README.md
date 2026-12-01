@@ -1,7 +1,7 @@
 # FinCore AI service
 
 A separate Python service (FastAPI) for **advisory, read-only** analytics over
-FinCore's payment data. Phase 9, [ADR 0011](../docs/decisions/0011-ai-service-read-only.md).
+FinCore's payment data ([ADR 0011](../docs/decisions/0011-ai-service-read-only.md)).
 
 > The Go payment service is the only authority on balances and payment
 > state. This service cannot debit, credit, approve, reject or refund. Its
@@ -30,7 +30,7 @@ or repeated parameters are refused. Amounts are decimal strings.
 ### Account profile
 
 How one account behaves over `[from, to)`: the features anomaly detection
-(Phase 10) starts from. Exact integers throughout; median and p95 are real
+starts from. Exact integers throughout; median and p95 are real
 payment amounts (`percentile_disc`).
 
 ```json
@@ -48,7 +48,7 @@ payment amounts (`percentile_disc`).
 counterparty is *new* if the two accounts never paid each other
 successfully before `from` (a failed attempt is not a payment). Account IDs must be canonical lowercase UUIDs.
 
-### Anomalies (Phase 10, advisory)
+### Anomalies (advisory)
 
 An Isolation Forest ranks the window's transfers using features from each
 sender's history *before* the payment: size against their median, a large
@@ -57,8 +57,8 @@ minutes, unusual night payments, and recent inbound money. Each result
 carries the features and plain-language reasons ("12 transfers by the
 sender within 10 minutes"). It ranks for human review and changes nothing.
 Measured against ground truth on four generated histories: precision
-0.67–0.73 in the top *k*, and 60 of 70 injected incidents found. Plain rules
-score about the same but miss odd-hour incidents. The generator plants the
+0.67–0.79 in the top *k*, and 58 of 70 injected incidents found. Plain rules
+score about the same but almost never find odd-hour payments. The generator plants the
 anomalies, so these numbers are a self-consistency check, not evidence of
 fraud detection ([ADR 0013](../docs/decisions/0013-anomaly-detection.md)).
 - **Bounded:** at most 100,000 rows per request, lookback included; a bigger

@@ -141,7 +141,7 @@ def make_user(owner: psycopg.Connection[Any], role: str = "USER") -> str:
     return str(row[0])
 
 
-# Generated history (Phase 9b), shared by the profile and anomaly tests: loaded
+# Generated history, shared by the profile and anomaly tests: loaded
 # with the real generator through the real CLI into a database of its own.
 END = datetime(2026, 11, 1, tzinfo=UTC)
 SEED_ARGS = ["-seed", "42", "-users", "120", "-days", "60", "-end", "2026-11-01"]

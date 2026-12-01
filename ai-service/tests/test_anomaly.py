@@ -1,4 +1,4 @@
-"""Anomaly detection (Phase 10): features, model, evaluation and the endpoint.
+"""Anomaly detection: features, model, evaluation and the endpoint.
 
 Unit tests pin each feature on hand-made sequences (including the exact
 window edges and "no look-ahead"). The quality tests score the model
@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from conftest import END
+from evaluation import evaluate
 from fastapi.testclient import TestClient
 from prometheus_client import CollectorRegistry
 
@@ -207,13 +208,13 @@ def test_reason_texts() -> None:
 def test_evaluate_by_hand() -> None:
     order = ["a", "x", "b", "y", "z", "c"]
     labels = {"a": "burst", "b": "burst", "c": "odd_hour", "missing": "odd_hour"}
-    ev = A.evaluate(order, labels)
+    ev = evaluate(order, labels)
     assert ev.k == 4 and ev.precision_at_k == 0.5 and ev.recall_at_k == 0.5
     assert ev.average_precision == round((1 / 1 + 2 / 3 + 3 / 6) / 4, 4)
     assert ev.recall_by_kind == {"burst": 1.0, "odd_hour": 0.0}
-    assert A.evaluate(order, labels, k=6).recall_at_k == 0.75
+    assert evaluate(order, labels, k=6).recall_at_k == 0.75
     with pytest.raises(ValueError):
-        A.evaluate(order, {})
+        evaluate(order, {})
 
 
 # --- against generated history (seed 42, ground-truth labels) ---------------
@@ -235,12 +236,12 @@ def get(api: TestClient, token: str, **params: Any) -> Any:
 
 
 def test_quality_against_ground_truth(api: TestClient, history: dict[str, Any], mint: Any) -> None:
-    """Measured 0.70 precision at k, 0.76 AP and 10/10 incidents (ADR 0013)."""
+    """Measured 0.71 precision at k, 0.76 AP and 9/10 incidents (ADR 0013)."""
     labels = {lab["payment_id"]: lab["kind"] for lab in history["labels"]["labels"]}
     r = get(api, mint(history["admin"]), limit=500, **FULL)
     assert r.status_code == 200, r.text
     order = [a["payment_id"] for a in r.json()["anomalies"]]
-    ev = A.evaluate(order, labels)
+    ev = evaluate(order, labels)
     assert ev.precision_at_k >= 0.65, ev
     assert ev.average_precision >= 0.65, ev
     # Incidents: one flagged payment per (kind, account) leads a reviewer to it.

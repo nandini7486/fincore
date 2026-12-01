@@ -1,6 +1,6 @@
-"""Account history profile (Phase 9b): how one account behaves over a window.
+"""Account history profile: how one account behaves over a window.
 
-These are the per-account features Phase 10's anomaly detection builds on:
+These are the per-account features anomaly detection builds on:
 volumes and amounts in each direction, failures, counterparties (and how
 many are new), active days, and when in the day the account sends money.
 Everything is computed in SQL with exact integers: amounts are paise, the

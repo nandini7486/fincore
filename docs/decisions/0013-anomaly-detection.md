@@ -6,7 +6,7 @@
 
 ## Context
 
-Phase 10 is FinCore's first ML capability (Blueprint §9). The output is
+This is FinCore's first ML capability. The output is
 **advisory**: it ranks transfers for a person to review and never approves,
 blocks or reverses anything. There are no real fraud labels, so the model is
 unsupervised. It is evaluated against the labels of the synthetic history
@@ -40,18 +40,20 @@ unsupervised. It is evaluated against the labels of the synthetic history
 The review asked whether ranking by the rules alone would be simpler and
 just as good. Measured on four generated histories (P@k uses *k* = number of
 labels; an incident is one kind on one account, found if any of its payments
-is in the top *k*):
+is in the top *k*). The numbers are for the simplified generator (ADR 0012:
+one account per user, no weekly rhythm), so they differ from earlier runs:
 
 | History (seed, users, days) | Forest P@k / AP | Rules P@k / AP | Incidents: forest / rules |
 |---|---|---|---|
-| 42, 120, 60 (test fixture) | 0.70 / 0.76 | 0.73 / 0.78 | 10/10 / 8/10 |
-| 42, 200, 120 | 0.73 / 0.74 | 0.68 / 0.62 | 15/20 / 17/20 |
-| 7, 300, 90 | 0.67 / 0.74 | 0.66 / 0.64 | 26/30 / 25/30 |
-| 1234, 120, 60 | 0.67 / 0.67 | 0.64 / 0.64 | 9/10 / 8/10 |
+| 42, 120, 60 (test fixture) | 0.71 / 0.76 | 0.69 / 0.72 | 9/10 / 9/10 |
+| 42, 200, 120 | 0.67 / 0.72 | 0.68 / 0.63 | 14/20 / 16/20 |
+| 7, 300, 90 | 0.72 / 0.81 | 0.72 / 0.71 | 25/30 / 24/30 |
+| 1234, 120, 60 | 0.79 / 0.76 | 0.71 / 0.77 | 10/10 / 8/10 |
 
-The two are close.
+The two are close: 58 of 70 incidents for the forest, 57 for the rules.
 - **The rules miss a whole kind:** a single night payment fires one rule and
-  ranks below bigger multi-rule payments, so odd-hour incidents are almost never found.
+  ranks below bigger multi-rule payments, so odd-hour payments are almost
+  never found (recall 0–14% per history, against 18–67% for the forest).
 - **The forest weighs combinations** without hand-tuned weights.
 
 The forest stays, at the cost of a bigger image (about 500 MB with NumPy, SciPy

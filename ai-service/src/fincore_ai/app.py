@@ -1,4 +1,4 @@
-"""The FastAPI application (ADR 0011).
+"""The FastAPI application (ADR 0011). Parameter parsing lives in params.py.
 
 Routes:
   GET /healthz                  liveness (no database)
@@ -21,7 +21,6 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 import psycopg
@@ -33,16 +32,21 @@ from psycopg_pool import ConnectionPool, PoolTimeout
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from fincore_ai import __version__
-from fincore_ai.analytics import Window, failure_analysis
+from fincore_ai.analytics import failure_analysis
 from fincore_ai.anomaly import WindowTooLarge, anomalies, load
 from fincore_ai.auth import InvalidToken, Verifier
+from fincore_ai.params import (
+    ANOMALY_PARAMS,
+    PROFILE_PARAMS,
+    InvalidParameter,
+    check_account_id,
+    parse_limit,
+    parse_window,
+)
 from fincore_ai.profile import account_profile
 
 log = logging.getLogger("fincore_ai")
 REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
-# Canonical lowercase UUIDs only, as the Go API prints them: no braces, URNs,
-# upper case or missing hyphens (Python's uuid.UUID would accept all of those).
-ACCOUNT_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
 class ApiError(Exception):
@@ -137,6 +141,10 @@ def create_app(
     async def api_error(request: Request, e: ApiError) -> JSONResponse:
         return _error(request, e.status, e.code, e.message, e.headers)
 
+    @app.exception_handler(InvalidParameter)
+    async def invalid_parameter(request: Request, e: InvalidParameter) -> JSONResponse:
+        return _error(request, 400, "INVALID_PARAMETER", str(e))
+
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, e: StarletteHTTPException) -> JSONResponse:
         if e.status_code == 404:
@@ -218,15 +226,14 @@ def create_app(
 
     @app.get("/v1/analytics/failures")
     def failures(request: Request, _: Annotated[Identity, Depends(admin)]) -> dict[str, Any]:
-        window = parse_window(request, max_window_days)
+        window = parse_window(request.query_params, max_window_days)
         with pool.connection() as conn:
             return failure_analysis(conn, window)
 
     @app.get("/v1/analytics/accounts/{account_id}")
     def account(request: Request, account_id: str, _: Annotated[Identity, Depends(admin)]) -> dict[str, Any]:
-        if not ACCOUNT_ID.fullmatch(account_id):
-            raise ApiError(400, "INVALID_PARAMETER", "account_id must be a lowercase UUID.")
-        window = parse_window(request, max_window_days, allowed=PROFILE_PARAMS, default_days=30)
+        check_account_id(account_id)
+        window = parse_window(request.query_params, max_window_days, allowed=PROFILE_PARAMS, default_days=30)
         with pool.connection() as conn:
             profile = account_profile(conn, account_id, window.start, window.end)
         if profile is None:
@@ -235,8 +242,8 @@ def create_app(
 
     @app.get("/v1/analytics/anomalies")
     def anomaly_ranking(request: Request, _: Annotated[Identity, Depends(admin)]) -> dict[str, Any]:
-        window = parse_window(request, max_window_days, allowed=ANOMALY_PARAMS, default_days=7)
-        limit = parse_limit(request)
+        window = parse_window(request.query_params, max_window_days, allowed=ANOMALY_PARAMS, default_days=7)
+        limit = parse_limit(request.query_params)
         # Scoring is CPU and memory heavy: one at a time, and the database
         # connection is returned before it starts, so other endpoints keep theirs.
         if not scoring.acquire(blocking=False):
@@ -253,59 +260,3 @@ def create_app(
             scoring.release()
 
     return app
-
-
-FAILURE_PARAMS = frozenset({"from", "to", "bucket"})
-PROFILE_PARAMS = frozenset({"from", "to"})
-ANOMALY_PARAMS = frozenset({"from", "to", "limit"})
-MAX_LIMIT = 500
-
-
-def parse_limit(request: Request, default: int = 50) -> int:
-    raw = request.query_params.get("limit")
-    if raw is None:
-        return default
-    # ASCII digits only: int() would also take "+5", " 5", "5_0" and Unicode digits.
-    if not (raw.isascii() and raw.isdigit()) or not 1 <= int(raw) <= MAX_LIMIT:
-        raise ApiError(400, "INVALID_PARAMETER", f"limit must be an integer from 1 to {MAX_LIMIT}.")
-    return int(raw)
-
-
-def parse_window(
-    request: Request, max_days: int, allowed: frozenset[str] = FAILURE_PARAMS, default_days: int = 7
-) -> Window:
-    """Strict query parsing, like the Go API: unknown or repeated parameters,
-    naive datetimes and oversized windows are refused, not guessed."""
-    q = request.query_params
-    unknown = set(q.keys()) - allowed
-    if unknown:
-        raise ApiError(400, "INVALID_PARAMETER", f"Unknown parameter: {sorted(unknown)[0]}.")
-    for key in sorted(allowed):
-        if len(q.getlist(key)) > 1:
-            raise ApiError(400, "INVALID_PARAMETER", f"{key} may be given only once.")
-
-    def parse_time(name: str, default: datetime) -> datetime:
-        raw = q.get(name)
-        if raw is None:
-            return default
-        try:
-            t = datetime.fromisoformat(raw)
-        except ValueError:
-            raise ApiError(400, "INVALID_PARAMETER", f"{name} must be an ISO 8601 timestamp.") from None
-        if t.tzinfo is None:
-            raise ApiError(400, "INVALID_PARAMETER", f"{name} must include a time zone (e.g. Z).")
-        return t.astimezone(UTC)
-
-    end = parse_time("to", datetime.now(UTC))
-    start = parse_time("from", end - timedelta(days=default_days))
-    bucket = q.get("bucket", "day")
-    if bucket not in {"hour", "day"}:
-        raise ApiError(400, "INVALID_PARAMETER", "bucket must be hour or day.")
-    if start >= end:
-        raise ApiError(400, "INVALID_PARAMETER", "from must be before to.")
-    span = end - start
-    if span > timedelta(days=max_days):
-        raise ApiError(400, "INVALID_PARAMETER", f"The window may be at most {max_days} days.")
-    if bucket == "hour" and span > timedelta(days=7):
-        raise ApiError(400, "INVALID_PARAMETER", "Hourly buckets are limited to 7 days.")
-    return Window(start=start, end=end, bucket=bucket)
