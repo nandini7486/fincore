@@ -65,7 +65,8 @@ CI runs 1-8 on every push and pull request.
 | Adversarial | `httpapi/adversarial_test.go`, `httpapi/outage_test.go`, `migrations/concurrent_test.go`, `platform/httpx` | Hostile inputs never reach money code and never write: JSON smuggling, malformed bodies, 30 hostile amounts, hostile path IDs, keys, credentials, pagination; treasury unreachable; overflow fails atomically; database unreachable → fast 503; concurrent migrations; bounded cost of unauthenticated requests |
 | Authentication | `internal/auth` (password, JWT), `httpapi/session_test.go`, `migrations`, `smoke.sh`, `compose-check.sh` | argon2id policy, bounded and tamper-proof; 22 hostile JWTs refused; rotation, reuse ends every session, concurrent refresh gives exactly one success, immediate revocation, live roles, indistinguishable and equal-time login failures, no secrets in logs |
 | Login abuse | `httpapi/abuse_test.go`, `auth/policy_test.go`, `audit`, `smoke.sh`, `compose-check.sh` | Per-account throttling across IPs, exact under concurrency, no oracle; password change incl. concurrent changes; NFKC policy; hostile auth inputs; NUL cannot evade the audit log |
-| AI service | `ai-service/tests` (pytest, ruff, mypy --strict), `ai-check.sh` | Hostile tokens; every write refused (privileges hold with read-only off); only minimal views visible; exact analytics on seeded data; revocation and roles live; Go-issued token works and Go logout-all revokes it; read-only login and public-key-only from outside |
+| AI service | `ai-service/tests` (pytest, ruff, mypy --strict), `ai-check.sh` | Hostile tokens; every write refused (privileges hold with read-only off); only minimal views visible; exact analytics on seeded data; revocation and roles live; Go-issued token works and Go logout-all revokes it; read-only login and public-key-only from outside; account profiles equal an independent computation on generated history, to the microsecond at window edges |
+| Synthetic history | `internal/synthetic`, `cmd/fincorectl/seed_test.go`, `ai-check.sh` | Deterministic (golden digest, shift invariance); an independent rule oracle over 8 configs; **replayed through the real payment code with identical outcomes**; loads only into an empty database, atomically, reconciled inside the transaction (corrupted plans rolled back); one of 4 concurrent loads wins; truthful anomaly labels |
 | SLOs | promtool (each burn-rate pair isolated, exact budget maths), `loadtest.sh MONITORING=1` | Burn alerts fire exactly when each pair should and stop when errors stop; under real load Prometheus' request count equals k6's exactly, p99 agrees, no alert fires, budgets stay full |
 | Monitoring | `devops/monitoring/prometheus/tests` (promtool), `monitoring-lint.sh`, `monitoring-check.sh`, `metrics` + `cmd/worker` (reconcile metrics) | Every alert fires when it should and not on noise (19 test groups, rendered text asserted); every dashboard query valid; worker-down and books-unbalanced alerts end to end into Alertmanager; a tampered balance is detected by the real worker |
 | Rate limiting | `internal/ratelimit`, `httpapi/ratelimit_test.go`, `compose-check.sh` | Exact burst/refill on a fake clock, memory bound, LRU never resets a busy key, concurrency-exact; unaudited refusals; valid tokens never blocked by IP; refused payments keep their key; no auth bypass |
@@ -159,11 +160,18 @@ code on purpose and confirming they fail (mutation testing):
 | Notifications query without `WHERE user_id = $1` | notifications endpoint test (users would see each other's notifications) |
 | Notifications cursor without the `id` tie-breaker | notifications tie test (returned 1 of 5) |
 | Worker query without `SKIP LOCKED` | competing-workers test (workers queue behind one lock instead of taking different events) |
+| Synthetic generator: each payment rule broken, reordered or off by one; loader without its emptiness guard, lock, treasury update or in-transaction reconcile (17) | rule oracle, differential replay, load tests: 17 of 17 ([ADR 0012](decisions/0012-synthetic-payment-history.md)) |
+| Account profile: percentiles, window edges, new-counterparty rule, sums, sign, ID strictness, admin check (17) | independent-computation tests: 17 of 17 |
 
 One lesson is recorded in [ADR 0003](decisions/0003-idempotency-claim-inside-the-transaction.md):
 a concurrency test that relies on random timing caught the naive idempotency
 bug only 4 times in 30, so concurrency tests here force the interleaving
 (by holding a lock) instead of hoping for it.
+The same lesson came back in 9b: random microsecond timestamps never land on
+a window edge and random amounts never equal the balance, so three window
+mutations and an off-by-one in the funds rule first went unnoticed. The tests
+now put window edges exactly on payments, and the generator sometimes spends
+the exact balance.
 The competing-workers test was first written the hopeful way and still passed
 with `SKIP LOCKED` removed; it now holds every worker at a barrier until all of
 them have an event at once, which only `SKIP LOCKED` makes possible.

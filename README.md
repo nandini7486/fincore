@@ -31,7 +31,7 @@ balance updates, and an append-only audit log — built in Go on PostgreSQL.
 | 6 | Docker image, metrics, load test, V1 release | ✅ Done — **V1.0.0** |
 | 7 | Rate limiting, password login + JWT, login abuse protection | ✅ Done (7a, 7b, 7c) — **v1.1.0** |
 | 8 | Prometheus + Grafana dashboards and alerts | ✅ Done (8a, 8b) |
-| 9 | Python fundamentals and FastAPI | 🚧 9a read-only AI service done; 9b synthetic data next |
+| 9 | Python fundamentals and FastAPI | ✅ Done (9a read-only AI service, 9b synthetic history + account profiles) |
 
 Phase 2 is delivered in four PRs:
 
@@ -301,7 +301,16 @@ curl http://localhost:9090/metrics        # API metrics (internal port; worker: 
 ```
 
 The API and worker connect as a least-privilege login that cannot modify
-ledger or audit rows. See [devops/README.md](devops/README.md) for the image,
+ledger or audit rows.
+
+For analytics and experiments, load months of seeded, back-dated history
+into an **empty** database ([ADR 0012](docs/decisions/0012-synthetic-payment-history.md)).
+It reconciles before it commits, and `-labels` writes the injected
+anomalies' ground truth:
+
+```sh
+docker compose -f devops/docker-compose.yml run --rm fincorectl seed synthetic -seed 42 -users 200 -days 120 -end 2026-11-30
+``` See [devops/README.md](devops/README.md) for the image,
 the start order, privileges and the metrics list.
 
 ## Monitoring (Prometheus, Alertmanager, Grafana)
