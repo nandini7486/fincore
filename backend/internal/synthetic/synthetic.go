@@ -31,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nandini7486/fincore/backend/internal/accounts"
 	"github.com/nandini7486/fincore/backend/internal/money"
 	"github.com/nandini7486/fincore/backend/internal/payments"
 )
@@ -235,6 +236,11 @@ type acct struct {
 	anomalous bool
 }
 
+// side is the account as the payment rules see it.
+func (a *acct) side() payments.Side {
+	return payments.Side{Type: accounts.TypeUser, Status: a.status, Currency: Currency, Balance: a.balance}
+}
+
 type evKind int
 
 const (
@@ -410,7 +416,7 @@ func (g *gen) tokenHash() [32]byte {
 }
 
 func (g *gen) newAccount(user int, p *persona, created time.Time) {
-	a := &acct{idx: len(g.accts), id: g.uuid(), user: user, p: p, created: micro(created), status: "ACTIVE", paid: map[int]bool{}}
+	a := &acct{idx: len(g.accts), id: g.uuid(), user: user, p: p, created: micro(created), status: accounts.StatusActive, paid: map[int]bool{}}
 	a.typical = (p.typLo + g.rng.Int64N(p.typHi-p.typLo+1)) * money.MinorUnitsPerMajor
 	a.updated = a.created
 	first := a.created.Add(g.dur(time.Minute, time.Hour))
@@ -581,15 +587,14 @@ func (g *gen) process() {
 		switch e.kind {
 		case evFreeze:
 			a := g.accts[e.from]
-			a.status, a.updated = "FROZEN", e.at
+			a.status, a.updated = accounts.StatusFrozen, e.at
 			g.plan.StatusChanges = append(g.plan.StatusChanges,
-				StatusChange{AccountID: a.id, Status: "FROZEN", At: e.at, BeforePayment: len(g.plan.Payments)})
+				StatusChange{AccountID: a.id, Status: accounts.StatusFrozen, At: e.at, BeforePayment: len(g.plan.Payments)})
 		case evTopUp:
 			r := g.accts[e.to]
-			reason := ""
-			if r.status != "ACTIVE" {
-				reason = payments.ReasonAccountInactive
-			} else {
+			treasury := payments.Side{Type: accounts.TypeTreasury, Status: accounts.StatusActive, Currency: Currency}
+			reason := payments.Check(treasury, r.side(), e.amount, Currency)
+			if reason == "" {
 				r.balance += e.amount
 				r.updated = e.at
 				g.plan.TreasuryDelta -= e.amount
@@ -629,14 +634,9 @@ func (g *gen) transfer(e event) {
 	if e.share > 0 {
 		amount = clampAmount(int64(float64(s.balance) * e.share))
 	}
-	// The order of the rules matches package payments.
-	reason := ""
-	switch {
-	case s.status != "ACTIVE" || r.status != "ACTIVE":
-		reason = payments.ReasonAccountInactive
-	case s.balance < amount:
-		reason = payments.ReasonInsufficientFunds
-	default:
+	// The real payment rules decide, exactly as for a live payment.
+	reason := payments.Check(s.side(), r.side(), amount, Currency)
+	if reason == "" {
 		s.balance -= amount
 		r.balance += amount
 		s.updated, r.updated = e.at, e.at

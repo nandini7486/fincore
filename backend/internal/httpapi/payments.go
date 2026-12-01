@@ -1,9 +1,9 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -18,7 +18,6 @@ import (
 	"github.com/nandini7486/fincore/backend/internal/idempotency"
 	"github.com/nandini7486/fincore/backend/internal/money"
 	"github.com/nandini7486/fincore/backend/internal/payments"
-	"github.com/nandini7486/fincore/backend/internal/platform/db"
 	"github.com/nandini7486/fincore/backend/internal/platform/httpx"
 	"github.com/nandini7486/fincore/backend/internal/platform/ids"
 	"github.com/nandini7486/fincore/backend/internal/platform/reqctx"
@@ -134,23 +133,18 @@ func createPayment(p Pool) http.HandlerFunc {
 			return
 		}
 
-		res, err := runMoneyRequest(r, p, moneyRequest{
-			userID: id.UserID,
-			key:    key,
-			hash: idempotency.Hash("payment.create",
-				idempotency.CanonicalID(req.SenderAccountID),
-				idempotency.CanonicalID(req.ReceiverAccountID),
-				strconv.FormatInt(amount, 10), req.Currency),
-			run: func(tx pgx.Tx) (payments.Payment, error) {
-				return payments.CreateTransfer(r.Context(), tx, payments.Request{
-					SenderID:    req.SenderAccountID,
-					ReceiverID:  req.ReceiverAccountID,
-					Amount:      amount,
-					Currency:    req.Currency,
-					InitiatedBy: id.UserID,
-				})
-			},
-		})
+		k := payments.Key{UserID: id.UserID, Key: key, Hash: idempotency.Hash("payment.create",
+			idempotency.CanonicalID(req.SenderAccountID), idempotency.CanonicalID(req.ReceiverAccountID),
+			strconv.FormatInt(amount, 10), req.Currency)}
+		res, err := payments.Idempotent(r.Context(), p, k, func(tx pgx.Tx) (payments.Payment, error) {
+			return payments.CreateTransfer(r.Context(), tx, payments.Request{
+				SenderID:    req.SenderAccountID,
+				ReceiverID:  req.ReceiverAccountID,
+				Amount:      amount,
+				Currency:    req.Currency,
+				InitiatedBy: id.UserID,
+			})
+		}, moneyResponse(r.Context()))
 		switch {
 		case errors.Is(err, payments.ErrSenderNotFound):
 			// Same 404 as GET /accounts/{id}: never reveal someone else's
@@ -198,20 +192,16 @@ func createTopUp(p Pool) http.HandlerFunc {
 			return
 		}
 
-		res, err := runMoneyRequest(r, p, moneyRequest{
-			userID: id.UserID,
-			key:    key,
-			hash: idempotency.Hash("topup.create",
-				idempotency.CanonicalID(accountID), strconv.FormatInt(amount, 10), req.Currency),
-			run: func(tx pgx.Tx) (payments.Payment, error) {
-				return payments.CreateTopUp(r.Context(), tx, payments.Request{
-					ReceiverID:  accountID,
-					Amount:      amount,
-					Currency:    req.Currency,
-					InitiatedBy: id.UserID,
-				})
-			},
-		})
+		k := payments.Key{UserID: id.UserID, Key: key, Hash: idempotency.Hash("topup.create",
+			idempotency.CanonicalID(accountID), strconv.FormatInt(amount, 10), req.Currency)}
+		res, err := payments.Idempotent(r.Context(), p, k, func(tx pgx.Tx) (payments.Payment, error) {
+			return payments.CreateTopUp(r.Context(), tx, payments.Request{
+				ReceiverID:  accountID,
+				Amount:      amount,
+				Currency:    req.Currency,
+				InitiatedBy: id.UserID,
+			})
+		}, moneyResponse(r.Context()))
 		if errors.Is(err, payments.ErrReceiverNotFound) {
 			httpx.WriteError(w, r, http.StatusNotFound, "ACCOUNT_NOT_FOUND", "Account not found.")
 			return
@@ -234,97 +224,35 @@ func idempotencyKey(r *http.Request) (string, *validationError) {
 	return key, nil
 }
 
-type moneyRequest struct {
-	userID, key string
-	hash        []byte
-	run         func(pgx.Tx) (payments.Payment, error)
-}
-
-// moneyResult is the response to send: freshly produced, or replayed.
-type moneyResult struct {
-	status   int
-	body     []byte
-	replayed bool
-}
-
-var (
-	errReplay              = errors.New("idempotent replay")
-	errIdempotencyConflict = errors.New("idempotency key reused with a different request")
-)
-
-// runMoneyRequest runs one money movement in a single transaction:
-//
-//  1. Set lock and statement timeouts.
-//  2. Claim the Idempotency-Key. A completed identical request is replayed;
-//     a different request with the same key is a conflict. Either way the
-//     transaction rolls back without writing anything.
-//  3. Move the money. A business-rule failure still commits: the FAILED
-//     payment and its 422 response must be stored.
-//  4. Store the exact response with the key, then commit.
-//
-// Any other error rolls everything back, including the claim, so a retry
-// with the same key is processed afresh.
-func runMoneyRequest(r *http.Request, p Pool, m moneyRequest) (moneyResult, error) {
-	ctx := r.Context()
-	var res moneyResult
-	err := db.WithTx(ctx, p, func(tx pgx.Tx) error {
-		if err := payments.ApplyTimeouts(ctx, tx); err != nil {
-			return err
-		}
-		outcome, stored, err := idempotency.Claim(ctx, tx, m.userID, m.key, m.hash)
-		if err != nil {
-			return payments.MapDBError(err)
-		}
-		switch outcome {
-		case idempotency.Replay:
-			res = moneyResult{status: stored.Status, body: stored.Body, replayed: true}
-			return errReplay
-		case idempotency.Conflict:
-			return errIdempotencyConflict
-		}
-
-		pay, err := m.run(tx)
-		switch {
-		case err != nil:
-			return err
-		case pay.Status == payments.StatusFailed:
-			// Still committed: the FAILED payment and its 422 are stored.
+// moneyResponse is the answer stored with the Idempotency-Key and replayed
+// on retries: 201 with the payment, or 422 with the rule that failed.
+func moneyResponse(ctx context.Context) func(payments.Payment) (int, []byte, error) {
+	return func(pay payments.Payment) (int, []byte, error) {
+		if pay.Status == payments.StatusFailed {
 			reason := *pay.FailureReason
-			res.status = http.StatusUnprocessableEntity
-			res.body, err = json.Marshal(httpx.ErrorBody{Error: httpx.ErrorDetail{
+			body, err := json.Marshal(httpx.ErrorBody{Error: httpx.ErrorDetail{
 				Code:      reason,
 				Message:   ruleMessages[reason],
 				RequestID: reqctx.RequestID(ctx),
 				PaymentID: pay.ID,
 			}})
-		default:
-			res.status = http.StatusCreated
-			res.body, err = json.Marshal(toPaymentResponse(pay))
+			return http.StatusUnprocessableEntity, body, err
 		}
-		if err != nil {
-			return fmt.Errorf("encode response: %w", err)
-		}
-		if err := idempotency.Save(ctx, tx, m.userID, m.key, pay.ID, res.status, res.body); err != nil {
-			return payments.MapDBError(err)
-		}
-		return nil
-	})
-	if errors.Is(err, errReplay) {
-		return res, nil
+		body, err := json.Marshal(toPaymentResponse(pay))
+		return http.StatusCreated, body, err
 	}
-	return res, err
 }
 
-func writeMoneyResult(w http.ResponseWriter, r *http.Request, p Pool, key string, res moneyResult, err error) {
+func writeMoneyResult(w http.ResponseWriter, r *http.Request, p Pool, key string, res payments.Response, err error) {
 	switch {
 	case err == nil:
 		w.Header().Set("Content-Type", "application/json")
-		if res.replayed {
+		if res.Replayed {
 			w.Header().Set("Idempotent-Replayed", "true")
 		}
-		w.WriteHeader(res.status)
-		_, _ = w.Write(append(res.body, '\n'))
-	case errors.Is(err, errIdempotencyConflict):
+		w.WriteHeader(res.Status)
+		_, _ = w.Write(append(res.Body, '\n'))
+	case errors.Is(err, payments.ErrIdempotencyConflict):
 		id, _ := auth.FromContext(r.Context())
 		actor := id.UserID
 		audit.WriteBestEffort(r.Context(), p, audit.Entry{
