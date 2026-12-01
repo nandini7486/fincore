@@ -1,8 +1,11 @@
 """Anomaly detection over transfers (Phase 10, ADR 0013). Advisory only.
 
 Each transfer attempt is described by features computed from the sender's
-(and receiver's) history *before* it, never after, so a score could have
-been produced at the moment the payment was made:
+(and receiver's) history *before* it, never after. Baselines (median,
+known payees, night habits) start 30 days before the window's `from`, so the
+same payment can get slightly different features in a different window, and
+the forest is fitted per window: scores rank transfers within one request,
+they are not stored verdicts.
 
   amount_ratio    log2(amount / the sender's median earlier transfer), 0 until
                   the sender has 5 earlier transfers
@@ -11,7 +14,8 @@ been produced at the moment the payment was made:
   velocity_10m    the sender's transfers in the last 10 minutes (this one included)
   failed_10m      the sender's FAILED transfers in the last 10 minutes
   new_peers_10m   distinct receivers the sender had never paid, last 10 minutes
-  night_unusual   1 if sent 00:00-05:00 IST by a sender who rarely pays at night
+  night_unusual   1 if sent 00:00-05:00 IST by a sender who rarely paid at night
+                  on earlier days (so several payments in one night all count)
   inbound_3h      transfers the sender received (successfully) in the last 3 hours
   drain_ratio     amount / what the sender received in the last 3 hours (max 2);
                   explanations only, not a model input (too noisy alone)
@@ -30,7 +34,7 @@ import math
 from collections import deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import numpy as np
@@ -54,7 +58,7 @@ LOG_SCALED = frozenset({"velocity_10m", "failed_10m", "new_peers_10m", "inbound_
 N_ESTIMATORS, MAX_SAMPLES, RANDOM_STATE = 200, 4096, 0
 MODEL = {
     "name": "isolation_forest",
-    "version": "2",
+    "version": "3",
     "n_estimators": N_ESTIMATORS,
     "max_samples": MAX_SAMPLES,
     "random_state": RANDOM_STATE,
@@ -91,7 +95,8 @@ class _Sender:
     amounts: list[int] = field(default_factory=list)  # earlier attempts, sorted
     peers: set[str] = field(default_factory=set)
     recent: deque[tuple[datetime, bool, str | None]] = field(default_factory=deque)  # (at, failed, new peer)
-    night: int = 0
+    night: int = 0  # night transfers on earlier IST days
+    night_today: tuple[date | None, int] = (None, 0)  # (IST date, night transfers that day)
     total: int = 0
 
 
@@ -116,6 +121,11 @@ def features(payments: Iterable[Payment], start: datetime) -> list[Scored]:
         inb = inbound.setdefault(p.sender, deque())
         while inb and p.at - inb[0][0] >= INBOUND:
             inb.popleft()
+
+        today = p.at.astimezone(IST).date()
+        if s.night_today[0] != today:  # a new day: earlier nights become history
+            s.night += s.night_today[1]
+            s.night_today = (today, 0)
 
         if p.at >= start:
             median = s.amounts[(len(s.amounts) - 1) // 2] if len(s.amounts) >= MIN_HISTORY else None
@@ -144,7 +154,7 @@ def features(payments: Iterable[Payment], start: datetime) -> list[Scored]:
 
         bisect.insort(s.amounts, p.amount)
         s.total += 1
-        s.night += _night(p.at)
+        s.night_today = (today, s.night_today[1] + _night(p.at))
         if p.status == "SUCCESS":
             s.peers.add(p.receiver)
             inbound.setdefault(p.receiver, deque()).append((p.at, p.amount))
@@ -267,8 +277,9 @@ def load(conn: Any, start: datetime, end: datetime, cap: int) -> list[Payment]:
     return [Payment(*r) for r in rows]
 
 
-def anomalies(conn: Any, start: datetime, end: datetime, limit: int, cap: int) -> dict[str, Any]:
-    scored = detect(features(load(conn, start, end, cap), start))
+def anomalies(payments: list[Payment], start: datetime, end: datetime, limit: int) -> dict[str, Any]:
+    """Score the transfers in [start, end) of `payments` (from load) and return the top `limit`."""
+    scored = detect(features(payments, start))
     top = ranked(scored)[:limit]
     return {
         "from": start.isoformat(),

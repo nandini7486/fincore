@@ -16,6 +16,7 @@ the Go API). Errors use the same envelope as the Go API:
 import logging
 import re
 import secrets
+import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -33,7 +34,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from fincore_ai import __version__
 from fincore_ai.analytics import Window, failure_analysis
-from fincore_ai.anomaly import WindowTooLarge, anomalies
+from fincore_ai.anomaly import WindowTooLarge, anomalies, load
 from fincore_ai.auth import InvalidToken, Verifier
 from fincore_ai.profile import account_profile
 
@@ -70,8 +71,10 @@ def create_app(
     verifier: Verifier,
     registry: CollectorRegistry,
     max_window_days: int = 92,
-    anomaly_row_cap: int = 500_000,
+    anomaly_row_cap: int = 100_000,
 ) -> FastAPI:
+    scoring = threading.Lock()
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         pool.open(wait=False)  # start even if the database is down; /readyz says so
@@ -234,13 +237,20 @@ def create_app(
     def anomaly_ranking(request: Request, _: Annotated[Identity, Depends(admin)]) -> dict[str, Any]:
         window = parse_window(request, max_window_days, allowed=ANOMALY_PARAMS, default_days=7)
         limit = parse_limit(request)
+        # Scoring is CPU and memory heavy: one at a time, and the database
+        # connection is returned before it starts, so other endpoints keep theirs.
+        if not scoring.acquire(blocking=False):
+            raise ApiError(503, "BUSY", "Another anomaly ranking is running; retry shortly.")
         try:
             with pool.connection() as conn:
-                return anomalies(conn, window.start, window.end, limit, anomaly_row_cap)
+                payments = load(conn, window.start, window.end, anomaly_row_cap)
+            return anomalies(payments, window.start, window.end, limit)
         except WindowTooLarge:
             raise ApiError(
                 400, "INVALID_PARAMETER", "Too many payments in this window to score; use a shorter window."
             ) from None
+        finally:
+            scoring.release()
 
     return app
 

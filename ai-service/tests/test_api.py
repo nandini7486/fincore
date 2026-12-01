@@ -172,7 +172,7 @@ def test_database_down(keys: dict[str, Any], mint: Any) -> None:
         assert c.get("/healthz").status_code == 200
         r = c.get("/readyz")
         assert r.status_code == 503 and r.json()["error"]["code"] == "NOT_READY"
-        r = c.get(URL, headers={"Authorization": f"Bearer {mint('u')}"})
+        r = c.get(URL, headers={"Authorization": f"Bearer {mint('00000000-0000-4000-8000-000000000000')}"})
         assert r.status_code == 503 and r.json()["error"]["code"] == "DATABASE_UNAVAILABLE"
         assert r.headers["Retry-After"] == "2"
         assert "127.0.0.1" not in r.text  # no internal detail leaks

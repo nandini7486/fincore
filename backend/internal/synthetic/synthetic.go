@@ -228,7 +228,8 @@ type acct struct {
 	balance   int64
 	status    string
 	updated   time.Time
-	contacts  []int
+	contacts  []int        // frequent payees (capped), for the contact bias
+	paid      map[int]bool // everyone ever paid successfully: "new payee" means not in here
 	anomalous bool
 }
 
@@ -247,7 +248,7 @@ type event struct {
 	from, to int // account indexes; -1 = choose when processed
 	amount   int64
 	amountFn func(senderBalance int64) int64 // computed when processed, if set
-	newPeer  bool                            // receiver must not be a known contact
+	newPeer  bool                            // receiver must never have been paid by the sender
 	label    string
 	labelAcc int
 }
@@ -344,9 +345,12 @@ func clampAmount(a int64) int64 { return min(max(a, 100), money.MaxAmount) }
 // with an evening-leaning peak.
 func (g *gen) dayTime(d int) time.Time {
 	var h float64
-	if g.rng.Float64() < 0.85 {
+	switch r := g.rng.Float64(); {
+	case r < 0.02: // some ordinary payments happen late at night, so night alone is not an anomaly
+		h = g.uniform(0, 7)
+	case r < 0.85:
 		h = min(max(14+g.rng.NormFloat64()*3.5, 7), 23.999)
-	} else {
+	default:
 		h = g.uniform(7, 24)
 	}
 	return micro(g.day0.AddDate(0, 0, d).Add(time.Duration(h * float64(time.Hour))))
@@ -585,7 +589,7 @@ func (g *gen) pick(a *acct, newPeer bool) int {
 	}
 	for range 200 {
 		c := g.eligible[g.rng.IntN(len(g.eligible))]
-		if a != nil && (c == a.idx || (newPeer && slices.Contains(a.contacts, c))) {
+		if a != nil && (c == a.idx || (newPeer && a.paid[c])) {
 			continue
 		}
 		if g.rng.Float64()*12 < g.accts[c].p.recvWeight {
@@ -680,6 +684,10 @@ func (g *gen) transfer(e event) {
 		if !slices.Contains(s.contacts, to) && len(s.contacts) < maxContacts {
 			s.contacts = append(s.contacts, to)
 		}
+		if s.paid == nil {
+			s.paid = map[int]bool{}
+		}
+		s.paid[to] = true
 	}
 	p := g.payment(payments.Transfer, s.id, r.id, amount, g.plan.Users[s.user].ID, e.at, reason)
 	g.plan.Payments = append(g.plan.Payments, p)

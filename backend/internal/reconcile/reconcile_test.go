@@ -212,6 +212,37 @@ func TestReconcileDetectsCorruption(t *testing.T) {
 			wantPaymentProbs: 1,
 			wantProblemText:  "0 matching credits",
 		},
+		{
+			// The books balance, but the worker would tell the receiver that
+			// money arrived.
+			name: "success event for a FAILED payment",
+			corrupt: func(b *books) {
+				b.exec(`INSERT INTO outbox_events (event_type, aggregate_id, payload)
+				        SELECT 'payment.succeeded', id, jsonb_build_object('amount_minor', amount,
+				               'sender_account_id', sender_account_id, 'receiver_account_id', receiver_account_id)
+				        FROM payments WHERE id = $1`, b.failedID)
+			},
+			wantPaymentProbs: 1,
+			wantProblemText:  "success event does not match a successful payment",
+		},
+		{
+			name: "success event with a different amount",
+			corrupt: func(b *books) {
+				b.exec(`UPDATE outbox_events SET payload = jsonb_set(payload, '{amount_minor}', '1')
+				        WHERE event_type = 'payment.succeeded'`)
+			},
+			wantPaymentProbs: 1,
+			wantProblemText:  "success event does not match",
+		},
+		{
+			name: "success event written twice",
+			corrupt: func(b *books) {
+				b.exec(`INSERT INTO outbox_events (event_type, aggregate_id, payload)
+				        SELECT event_type, aggregate_id, payload FROM outbox_events WHERE event_type = 'payment.succeeded'`)
+			},
+			wantPaymentProbs: 2, // both copies are listed
+			wantProblemText:  "2 success events for one payment",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := newBooks(t)

@@ -15,6 +15,11 @@
 //     sender and one CREDIT on the receiver, each for the payment's amount
 //     and currency.
 //  4. Payments that are not SUCCESS have no ledger entries.
+//  5. Every payment.succeeded / topup.succeeded outbox event belongs to a
+//     SUCCESS payment of that type, with the same accounts and amount, and
+//     there is at most one per payment. Otherwise the worker would tell a
+//     user money arrived when it did not. (The reverse is not checked:
+//     synthetic history, ADR 0012, moves money without events.)
 package reconcile
 
 import (
@@ -180,5 +185,44 @@ func Check(ctx context.Context, tx pgx.Tx) (Report, error) {
 	if err := rows.Err(); err != nil {
 		return Report{}, fmt.Errorf("reconcile payments: %w", err)
 	}
+	rows.Close()
+
+	// 5. Success events against the payments they announce. Payload values
+	// are compared as text, so a malformed payload is a finding, not an error.
+	rows, err = tx.Query(ctx, `
+		WITH ev AS (
+			SELECT aggregate_id, event_type, payload, count(*) OVER (PARTITION BY aggregate_id) AS n
+			FROM outbox_events
+			WHERE event_type IN ('payment.succeeded', 'topup.succeeded')
+		)
+		SELECT ev.aggregate_id::text, coalesce(p.status, 'MISSING'), ev.n, count(*) OVER ()
+		FROM ev LEFT JOIN payments p ON p.id = ev.aggregate_id
+		WHERE p.id IS NULL OR p.status <> 'SUCCESS' OR ev.n > 1
+		   OR ev.event_type <> CASE p.type WHEN 'TRANSFER' THEN 'payment.succeeded' ELSE 'topup.succeeded' END
+		   OR ev.payload->>'amount_minor' IS DISTINCT FROM p.amount::text
+		   OR ev.payload->>'sender_account_id' IS DISTINCT FROM p.sender_account_id::text
+		   OR ev.payload->>'receiver_account_id' IS DISTINCT FROM p.receiver_account_id::text
+		ORDER BY ev.aggregate_id
+		LIMIT $1`, maxFindings)
+	if err != nil {
+		return Report{}, fmt.Errorf("reconcile events: %w", err)
+	}
+	var eventProblems int64
+	for rows.Next() {
+		var p PaymentProblem
+		var n int64
+		if err := rows.Scan(&p.PaymentID, &p.Status, &n, &eventProblems); err != nil {
+			return Report{}, fmt.Errorf("scan event problem: %w", err)
+		}
+		p.Problem = "success event does not match a successful payment"
+		if n > 1 && p.Status == "SUCCESS" {
+			p.Problem = fmt.Sprintf("%d success events for one payment, expected 1", n)
+		}
+		rep.PaymentProblems = append(rep.PaymentProblems, p)
+	}
+	if err := rows.Err(); err != nil {
+		return Report{}, fmt.Errorf("reconcile events: %w", err)
+	}
+	rep.PaymentProblemCount += eventProblems
 	return rep, nil
 }

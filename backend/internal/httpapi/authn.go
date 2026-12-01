@@ -85,7 +85,7 @@ func writeTokens(w http.ResponseWriter, t auth.Tokens) {
 // refresh: within the limit it is audited and answered with status/code;
 // beyond it, 429 and no audit row.
 func (a authDeps) failure(w http.ResponseWriter, r *http.Request, status int, code, msg string, entry audit.Entry) {
-	if ok, wait := a.failures.Allow(httpx.ClientIP(r)); !ok {
+	if ok, wait := a.failures.Allow(httpx.ClientKey(r)); !ok {
 		a.metrics.RateLimited("auth_failure")
 		w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(wait)))
 		httpx.WriteError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "Too many failed attempts. Retry later.")
@@ -189,12 +189,12 @@ func (a authDeps) logout(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Body must be {\"refresh_token\": ...}.")
 		return
 	}
-	userID, found, err := auth.Logout(r.Context(), a.db, req.RefreshToken)
+	userID, revoked, err := auth.Logout(r.Context(), a.db, req.RefreshToken)
 	if err != nil {
 		httpx.WriteInternalError(w, r, err)
 		return
 	}
-	if found {
+	if revoked {
 		audit.WriteBestEffort(r.Context(), a.db, audit.Entry{
 			ActorUserID: &userID, Action: "auth.logout", Outcome: audit.Success, IPAddress: httpx.ClientIP(r),
 		})

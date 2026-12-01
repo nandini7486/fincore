@@ -235,7 +235,7 @@ func printReport(r reconcile.Report) {
 		fmt.Printf("  %s (%s): stored %d, ledger %d, difference %d\n",
 			m.AccountID, m.Type, m.StoredBalance, m.LedgerBalance, m.StoredBalance-m.LedgerBalance)
 	}
-	fmt.Printf("Payments with wrong ledger entries: %d\n", r.PaymentProblemCount)
+	fmt.Printf("Payment problems (ledger entries or events): %d\n", r.PaymentProblemCount)
 	for _, p := range r.PaymentProblems {
 		fmt.Printf("  %s (%s): %s\n", p.PaymentID, p.Status, p.Problem)
 	}

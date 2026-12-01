@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -102,6 +103,23 @@ func TestAuthFailuresAreLimitedPerIPWithoutAuditing(t *testing.T) {
 	})
 	if v := rateLimited(t, reg, "auth_failure"); v != 51 {
 		t.Fatalf("fincore_rate_limited_total{limit=auth_failure} = %v, want 51", v)
+	}
+}
+
+// One IPv6 client usually holds a whole /64. Bad tokens from many addresses
+// in it share one failure bucket; another /64 has its own.
+func TestAuthFailureLimitKeysIPv6On64(t *testing.T) {
+	m, _, _ := limitedEnv(t, func(now func() time.Time) httpapi.Limits {
+		return httpapi.Limits{AuthFailures: ratelimit.New(1.0/60, 1, 100).WithClock(now)} // burst 1
+	})
+	if rec := m.from(t, "[2001:db8:0:1::1]", http.MethodGet, "/api/v1/me", "fct_bad", "", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("first failure = %d, want 401", rec.Code)
+	}
+	for i := 2; i <= 20; i++ {
+		limited(t, m.from(t, fmt.Sprintf("[2001:db8:0:1::%x]", i), http.MethodGet, "/api/v1/me", "fct_bad", "", ""))
+	}
+	if rec := m.from(t, "[2001:db8:0:2::1]", http.MethodGet, "/api/v1/me", "fct_bad", "", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("another /64 = %d, want 401", rec.Code)
 	}
 }
 

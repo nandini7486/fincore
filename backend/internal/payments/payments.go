@@ -20,12 +20,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nandini7486/fincore/backend/internal/audit"
+	"github.com/nandini7486/fincore/backend/internal/money"
 	"github.com/nandini7486/fincore/backend/internal/outbox"
 	"github.com/nandini7486/fincore/backend/internal/platform/reqctx"
 )
@@ -71,8 +73,8 @@ type RuleError struct {
 
 func (e *RuleError) Error() string { return "payment failed: " + *e.Payment.FailureReason }
 
-// Request describes one money movement. Amount is in minor units and has
-// already been validated by money.Parse.
+// Request describes one money movement. Amount is in minor units, within
+// (0, money.MaxAmount]. Account IDs may be in any case.
 type Request struct {
 	Type        Type
 	SenderID    string
@@ -127,6 +129,7 @@ type lockedAccount struct {
 // account. It must run inside a transaction.
 func CreateTransfer(ctx context.Context, tx pgx.Tx, r Request) (Payment, error) {
 	r.Type = Transfer
+	r.SenderID, r.ReceiverID = strings.ToLower(r.SenderID), strings.ToLower(r.ReceiverID)
 	return execute(ctx, tx, r, func(sender lockedAccount) bool {
 		return sender.typ == "USER" && sender.userID != nil && *sender.userID == r.InitiatedBy
 	})
@@ -137,6 +140,7 @@ func CreateTransfer(ctx context.Context, tx pgx.Tx, r Request) (Payment, error) 
 // inside a transaction.
 func CreateTopUp(ctx context.Context, tx pgx.Tx, r Request) (Payment, error) {
 	r.Type = TopUp
+	r.ReceiverID = strings.ToLower(r.ReceiverID)
 	err := tx.QueryRow(ctx,
 		`SELECT id FROM accounts WHERE type = 'TREASURY' AND currency = $1`, r.Currency,
 	).Scan(&r.SenderID)
@@ -155,6 +159,11 @@ func execute(ctx context.Context, tx pgx.Tx, r Request, senderAllowed func(locke
 	if r.SenderID == r.ReceiverID {
 		// The HTTP layer rejects this as a 400; the database also refuses it.
 		return Payment{}, fmt.Errorf("sender and receiver must differ")
+	}
+	if r.Amount <= 0 || r.Amount > money.MaxAmount {
+		// money.Parse already refuses these at the API; this guards every
+		// other caller (and the database has the same CHECK).
+		return Payment{}, fmt.Errorf("%w: %d minor units", money.ErrInvalidAmount, r.Amount)
 	}
 	if err := ApplyTimeouts(ctx, tx); err != nil {
 		return Payment{}, err

@@ -45,8 +45,8 @@ payment amounts (`percentile_disc`).
 ```
 
 `attempts` include FAILED payments; `amount` is what actually moved. A
-counterparty is *new* if the two accounts never paid each other before
-`from`. Account IDs must be canonical lowercase UUIDs.
+counterparty is *new* if the two accounts never paid each other
+successfully before `from` (a failed attempt is not a payment). Account IDs must be canonical lowercase UUIDs.
 
 ### Anomalies (Phase 10, advisory)
 
@@ -56,9 +56,15 @@ payment to a new payee, bursts, failed attempts and new payees in 10
 minutes, unusual night payments, and recent inbound money. Each result
 carries the features and plain-language reasons ("12 transfers by the
 sender within 10 minutes"). It ranks for human review and changes nothing.
-Measured against ground truth: precision about 0.75 in the top *k*, and 49 of
-50 injected incidents found across three datasets
-([ADR 0013](../docs/decisions/0013-anomaly-detection.md)).
+Measured against ground truth on four generated histories: precision
+0.67–0.73 in the top *k*, and 60 of 70 injected incidents found. Plain rules
+score about the same but miss odd-hour incidents. The generator plants the
+anomalies, so these numbers are a self-consistency check, not evidence of
+fraud detection ([ADR 0013](../docs/decisions/0013-anomaly-detection.md)).
+- **Bounded:** at most 100,000 rows per request, lookback included; a bigger
+  window is refused, never truncated.
+- **One at a time:** only one ranking runs at once, and a second gets
+  `503 BUSY`.
 
 ### Data to experiment on
 

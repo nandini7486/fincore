@@ -11,6 +11,9 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'fincore_app') THEN
         CREATE ROLE fincore_app NOLOGIN;
     END IF;
+EXCEPTION
+    -- Another database on this cluster created it at the same moment.
+    WHEN duplicate_object OR unique_violation THEN NULL;
 END
 $$;
 -- +goose StatementEnd

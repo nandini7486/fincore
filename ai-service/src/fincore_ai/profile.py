@@ -64,7 +64,7 @@ OVERALL_SQL = ROWS + sql.SQL(
 SELECT count(DISTINCT peer),
        count(DISTINCT peer) FILTER (WHERE NOT EXISTS (
            SELECT 1 FROM ai_payments q
-           WHERE q.created_at < %(start)s
+           WHERE q.created_at < %(start)s AND q.status = 'SUCCESS'
              AND ((q.sender_account_id = %(a)s AND q.receiver_account_id = rows.peer)
                OR (q.receiver_account_id = %(a)s AND q.sender_account_id = rows.peer)))),
        count(DISTINCT date_trunc('day', created_at)),

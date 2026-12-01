@@ -89,3 +89,17 @@ func ClientIP(r *http.Request) string {
 	}
 	return host
 }
+
+// ClientKey is the per-client key for IP-based limits: the IPv4 address, or
+// the /64 network of an IPv6 address. One IPv6 subscriber usually holds a
+// whole /64, so keying on the full address would give them 2^64 buckets.
+func ClientKey(r *http.Request) string {
+	ip := net.ParseIP(ClientIP(r))
+	if ip == nil {
+		return ""
+	}
+	if ip.To4() != nil {
+		return ip.String()
+	}
+	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
+}

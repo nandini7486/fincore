@@ -59,7 +59,7 @@ func Middleware(q db.DBTX, opts Options) func(http.Handler) http.Handler {
 }
 
 func unauthenticated(w http.ResponseWriter, r *http.Request, q db.DBTX, opts Options, reason string) {
-	if ok, wait := opts.FailureLimit.Allow(httpx.ClientIP(r)); !ok {
+	if ok, wait := opts.FailureLimit.Allow(httpx.ClientKey(r)); !ok {
 		if opts.OnLimited != nil {
 			opts.OnLimited(r)
 		}

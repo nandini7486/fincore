@@ -63,15 +63,56 @@ CI runs 1-8 on every push and pull request.
 | End-to-end | `devops/scripts/smoke.sh` | The real binaries work together |
 | Load | `devops/scripts/loadtest.sh` | Correctness under load (0 unexpected responses, clean reconcile) and the steady p99 guard; see [performance](performance/README.md) |
 | Adversarial | `httpapi/adversarial_test.go`, `httpapi/outage_test.go`, `migrations/concurrent_test.go`, `platform/httpx` | Hostile inputs never reach money code and never write: JSON smuggling, malformed bodies, 30 hostile amounts, hostile path IDs, keys, credentials, pagination; treasury unreachable; overflow fails atomically; database unreachable → fast 503; concurrent migrations; bounded cost of unauthenticated requests |
-| Authentication | `internal/auth` (password, JWT), `httpapi/session_test.go`, `migrations`, `smoke.sh`, `compose-check.sh` | argon2id policy, bounded and tamper-proof; 22 hostile JWTs refused; rotation, reuse ends every session, concurrent refresh gives exactly one success, immediate revocation, live roles, indistinguishable and equal-time login failures, no secrets in logs |
+| Authentication | `internal/auth` (password, JWT), `httpapi/session_test.go`, `migrations`, `smoke.sh`, `compose-check.sh` | argon2id policy, bounded and tamper-proof; hostile JWTs refused; rotation, reuse ends every session, concurrent refresh gives exactly one success, immediate revocation, live roles, indistinguishable and equal-time login failures, no secrets in logs |
 | Login abuse | `httpapi/abuse_test.go`, `auth/policy_test.go`, `audit`, `smoke.sh`, `compose-check.sh` | Per-account throttling across IPs, exact under concurrency, no oracle; password change incl. concurrent changes; NFKC policy; hostile auth inputs; NUL cannot evade the audit log |
 | AI service | `ai-service/tests` (pytest, ruff, mypy --strict), `ai-check.sh` | Hostile tokens; every write refused (privileges hold with read-only off); only minimal views visible; exact analytics on seeded data; revocation and roles live; Go-issued token works and Go logout-all revokes it; read-only login and public-key-only from outside; account profiles equal an independent computation on generated history, to the microsecond at window edges |
 | Anomaly detection | `ai-service/tests/test_anomaly.py`, `ai-check.sh` | Every feature on hand-made sequences at exact edges; no look-ahead (pure and on the database); scored against ground-truth labels (P@k ≥ 0.65, every anomaly kind and ≥ 90% of incidents found); window edges on payments; strict parameters; row cap refuses instead of truncating; ranks inside the real image |
 | Synthetic history | `internal/synthetic`, `cmd/fincorectl/seed_test.go`, `ai-check.sh` | Deterministic (golden digest, shift invariance); an independent rule oracle over 8 configs; **replayed through the real payment code with identical outcomes**; loads only into an empty database, atomically, reconciled inside the transaction (corrupted plans rolled back); one of 4 concurrent loads wins; truthful anomaly labels |
 | SLOs | promtool (each burn-rate pair isolated, exact budget maths), `loadtest.sh MONITORING=1` | Burn alerts fire exactly when each pair should and stop when errors stop; under real load Prometheus' request count equals k6's exactly, p99 agrees, no alert fires, budgets stay full |
-| Monitoring | `devops/monitoring/prometheus/tests` (promtool), `monitoring-lint.sh`, `monitoring-check.sh`, `metrics` + `cmd/worker` (reconcile metrics) | Every alert fires when it should and not on noise (19 test groups, rendered text asserted); every dashboard query valid; worker-down and books-unbalanced alerts end to end into Alertmanager; a tampered balance is detected by the real worker |
+| Monitoring | `devops/monitoring/prometheus/tests` (promtool), `monitoring-lint.sh`, `monitoring-check.sh`, `metrics` + `cmd/worker` (reconcile metrics) | Every alert fires when it should and not on noise (rendered text asserted); every dashboard query valid; worker-down and books-unbalanced alerts end to end into Alertmanager; a tampered balance is detected by the real worker |
 | Rate limiting | `internal/ratelimit`, `httpapi/ratelimit_test.go`, `compose-check.sh` | Exact burst/refill on a fake clock, memory bound, LRU never resets a busy key, concurrency-exact; unaudited refusals; valid tokens never blocked by IP; refused payments keep their key; no auth bypass |
 | Deployment | `devops/scripts/compose-check.sh` | The image and Compose stack work; the app login cannot modify ledger/audit rows (checks confirmed to fail when run as the owner) |
+
+## Review findings (2026-12-01, Phase 10b)
+
+Four independent reviews covered the money path, HTTP/auth, the AI service
+and the architecture. Each flaw was proven by a failing test first. The
+regression test below fails on the old code and passes on the fix.
+
+| Finding | Severity | Fix | Regression test |
+|---|---|---|---|
+| A refresh racing logout-all or a password change issued a token that survived it. A thief refreshing in a loop outlived the victim's password change | **High** | `Refresh` locks the user row first, like `RevokeAll` | `TestRefreshRacingLogoutAllLeavesNoSession` (interleaving forced with a row lock) |
+| A handler error cut mid-`₹`, or containing NUL, could not be stored. The event stayed first in the queue, so **no notification was delivered for anyone** | **High** | Error text cleaned and cut on a character boundary | `TestUnstorableHandlerErrorDoesNotBlockTheQueue` |
+| `fincore_app` could `UPDATE` any column: a payment's amount or status, a user's role, an account's owner | High (blast radius of any SQL bug) | Column-level grants (migration 13) | `migrations`: 9 statements denied, the code's own updates allowed |
+| The ₹1 crore limit lived only in the HTTP parser; `payments` and the database accepted 10^15 paise | Medium | Checked in `payments`, plus a database `CHECK` | `TestAmountOutsideLimitsIsRefusedAndWritesNothing`, migration test |
+| Upper-case account IDs: the owner's own account was "not found" | Low | IDs lower-cased in `payments` | `TestAccountIDsAreCaseInsensitive` |
+| A `payment.succeeded` event for a FAILED payment went unnoticed by reconcile | Medium | Reconcile check 5 | 3 new corruption cases |
+| Repeated logouts with one token wrote one audit row each, without limit | Medium | Audit only a logout that ended a session | `TestRepeatedLogoutIsAuditedOnce` |
+| One IPv6 client (a /64) had 2^64 failure buckets | Medium | Limit key is the /64 | `TestAuthFailureLimitKeysIPv6On64`, `TestClientKey` |
+| Odd-hour anomalies: after the first night payment, the rest stopped looking unusual | Medium (model quality) | Night history from earlier days only | `test_night_unusual` |
+| Burst labels named already-paid payees as "new"; no ordinary payment ever happened at night, which flattered the model | Medium (evaluation honesty) | "New" means never paid; 2% ordinary night activity | `TestLabelsAreTruthful` |
+| The anomaly endpoint held a pool connection through seconds of CPU work, so 5 concurrent calls starved every endpoint | Medium | Connection released before scoring; one ranking at a time; cap 100k rows | `test_one_ranking_at_a_time_and_no_connection_held_while_scoring` |
+| Parallel migrations on a fresh cluster: two databases creating the cluster-wide `fincore_ai` role at once, one failed (`pg_authid_rolname_index`). Seen once in CI | Medium (flaky CI; two environments migrating on one cluster) | Role creation tolerates a concurrent creator | `TestRoleCreationIsSafeUnderConcurrency`: old migrations fail with the CI error |
+| A non-UUID token subject gave a `500` on the AI service | Low | Subject must be a user ID | 2 new hostile tokens |
+| `gate.sh` passed with failing mypy or pytest (`\| tail`, no `pipefail`); DB tests skipped silently if CI lost the URL; log checks passed on missing logs | Medium (false green) | `pipefail`; `FINCORE_REQUIRE_DB`; logs checked to exist first | Run by hand: without the URL, both suites fail |
+
+Tried and **not** broken:
+- concurrent transfer storms (no overdraft, no deadlock)
+- expired-key takeover races
+- JWT algorithm confusion
+- strict-JSON smuggling
+- IDOR through every handler
+- cursor tampering
+- SQL injection in the AI service
+- its read-only role
+
+Measured and kept: plain rules versus the Isolation Forest, in [ADR 0013](decisions/0013-anomaly-detection.md).
+
+Still open (decisions, not bugs):
+- A per-IP attempt limit before password hashing would stop one client
+  keeping every argon2 slot busy, but it conflicts with ADR 0008's "an IP
+  never blocks a correct password".
+- The rate limits are per API instance.
 
 ## Adversarial findings (2026-11-29)
 
