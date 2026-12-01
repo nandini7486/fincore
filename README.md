@@ -32,6 +32,7 @@ balance updates, and an append-only audit log — built in Go on PostgreSQL.
 | 7 | Rate limiting, password login + JWT, login abuse protection | ✅ Done (7a, 7b, 7c) — **v1.1.0** |
 | 8 | Prometheus + Grafana dashboards and alerts | ✅ Done (8a, 8b) |
 | 9 | Python fundamentals and FastAPI | ✅ Done (9a read-only AI service, 9b synthetic history + account profiles) |
+| 10 | Data analysis and anomaly detection | ✅ Isolation Forest ranking with reasons, scored against ground truth ([ADR 0013](docs/decisions/0013-anomaly-detection.md)) |
 
 Phase 2 is delivered in four PRs:
 

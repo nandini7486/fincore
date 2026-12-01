@@ -9,6 +9,8 @@ dependencies = [
     "psycopg[binary,pool]",
     "pyjwt[crypto]",
     "prometheus-client",
+    "numpy>=2.5.5",
+    "scikit-learn>=1.9.1",
 ]
 
 [dependency-groups]
@@ -40,6 +42,10 @@ select = ["E", "F", "I", "B", "UP", "S", "SIM"]
 strict = true
 python_version = "3.13"
 mypy_path = "src"
+
+[[tool.mypy.overrides]]
+module = ["sklearn.*"]  # scikit-learn ships no type information
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

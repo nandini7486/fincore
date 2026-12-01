@@ -6,6 +6,7 @@ Routes:
   GET /v1/analytics/failures    failed payments by reason and time (ADMIN)
   GET /v1/analytics/accounts/{account_id}
                                 one account's history profile (ADMIN)
+  GET /v1/analytics/anomalies   transfers ranked by anomaly score, with reasons (ADMIN, advisory)
 
 Every /v1 route needs a FinCore access token (from POST /api/v1/auth/login on
 the Go API). Errors use the same envelope as the Go API:
@@ -32,6 +33,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from fincore_ai import __version__
 from fincore_ai.analytics import Window, failure_analysis
+from fincore_ai.anomaly import WindowTooLarge, anomalies
 from fincore_ai.auth import InvalidToken, Verifier
 from fincore_ai.profile import account_profile
 
@@ -64,7 +66,11 @@ def _error(
 
 
 def create_app(
-    pool: ConnectionPool, verifier: Verifier, registry: CollectorRegistry, max_window_days: int = 92
+    pool: ConnectionPool,
+    verifier: Verifier,
+    registry: CollectorRegistry,
+    max_window_days: int = 92,
+    anomaly_row_cap: int = 500_000,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -224,11 +230,35 @@ def create_app(
             raise ApiError(404, "NOT_FOUND", "Account not found.")
         return profile
 
+    @app.get("/v1/analytics/anomalies")
+    def anomaly_ranking(request: Request, _: Annotated[Identity, Depends(admin)]) -> dict[str, Any]:
+        window = parse_window(request, max_window_days, allowed=ANOMALY_PARAMS, default_days=7)
+        limit = parse_limit(request)
+        try:
+            with pool.connection() as conn:
+                return anomalies(conn, window.start, window.end, limit, anomaly_row_cap)
+        except WindowTooLarge:
+            raise ApiError(
+                400, "INVALID_PARAMETER", "Too many payments in this window to score; use a shorter window."
+            ) from None
+
     return app
 
 
 FAILURE_PARAMS = frozenset({"from", "to", "bucket"})
 PROFILE_PARAMS = frozenset({"from", "to"})
+ANOMALY_PARAMS = frozenset({"from", "to", "limit"})
+MAX_LIMIT = 500
+
+
+def parse_limit(request: Request, default: int = 50) -> int:
+    raw = request.query_params.get("limit")
+    if raw is None:
+        return default
+    # ASCII digits only: int() would also take "+5", " 5", "5_0" and Unicode digits.
+    if not (raw.isascii() and raw.isdigit()) or not 1 <= int(raw) <= MAX_LIMIT:
+        raise ApiError(400, "INVALID_PARAMETER", f"limit must be an integer from 1 to {MAX_LIMIT}.")
+    return int(raw)
 
 
 def parse_window(

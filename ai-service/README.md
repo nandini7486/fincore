@@ -15,6 +15,7 @@ FinCore's payment data. Phase 9, [ADR 0011](../docs/decisions/0011-ai-service-re
 | `GET` | `/readyz` | none | Database reachable |
 | `GET` | `/v1/analytics/failures?from=&to=&bucket=hour\|day` | FinCore access token, **ADMIN** | FAILED payments by reason and time, with zero-filled buckets |
 | `GET` | `/v1/analytics/accounts/{account_id}?from=&to=` | FinCore access token, **ADMIN** | One account's history profile (default: last 30 days) |
+| `GET` | `/v1/analytics/anomalies?from=&to=&limit=` | FinCore access token, **ADMIN** | Transfers ranked by anomaly score, with reasons (advisory; default 7 days, limit 50, max 500) |
 
 `from` and `to` are ISO 8601 with a time zone; the default is the last 7 days.
 The window may be at most 92 days, and hourly buckets at most 7 days. Unknown
@@ -46,6 +47,18 @@ payment amounts (`percentile_disc`).
 `attempts` include FAILED payments; `amount` is what actually moved. A
 counterparty is *new* if the two accounts never paid each other before
 `from`. Account IDs must be canonical lowercase UUIDs.
+
+### Anomalies (Phase 10, advisory)
+
+An Isolation Forest ranks the window's transfers using features from each
+sender's history *before* the payment: size against their median, a large
+payment to a new payee, bursts, failed attempts and new payees in 10
+minutes, unusual night payments, and recent inbound money. Each result
+carries the features and plain-language reasons ("12 transfers by the
+sender within 10 minutes"). It ranks for human review and changes nothing.
+Measured against ground truth: precision about 0.75 in the top *k*, and 49 of
+50 injected incidents found across three datasets
+([ADR 0013](../docs/decisions/0013-anomaly-detection.md)).
 
 ### Data to experiment on
 

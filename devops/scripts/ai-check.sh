@@ -9,7 +9,7 @@
 #   - database outage -> 503 and recovery; Prometheus discovers the service;
 #   - synthetic history (Phase 9b) loads through the image's fincorectl as the
 #     least-privilege login, reconciles, refuses a second load, and the AI
-#     service profiles its accounts.
+#     service profiles its accounts and ranks its anomalies (Phase 10).
 #
 # Usage: devops/scripts/ai-check.sh      (about 2 minutes)
 # Requires: docker (with compose), curl, jq, uuidgen.
@@ -100,6 +100,10 @@ get "$AI/v1/analytics/accounts/$A" "$ADMIN_JWT"
 check "profile of alice's account: 1 failed attempt (INSUFFICIENT_FUNDS, 12.34)" '[ "$(jq -c "[.sent.attempts, .sent.failed, .sent.failure_reasons, .sent.max_amount, .account.status]" <<<"$BODY")" = "[1,1,{\"INSUFFICIENT_FUNDS\":1},\"12.34\",\"ACTIVE\"]" ]'
 get "$AI/v1/analytics/accounts/$SYN_ACCT?from=$(date -u -d '61 days ago' +%FT00:00:00Z)&to=${SYN_END}T00:00:00Z" "$ADMIN_JWT"
 check "profile of the busiest synthetic account: dozens of payments received" '[ "$CODE" = 200 ] && [ "$(jq .received.attempts <<<"$BODY")" -gt 20 ]'
+get "$AI/v1/analytics/anomalies?from=$(date -u -d '61 days ago' +%FT00:00:00Z)&to=${SYN_END}T00:00:00Z&limit=10" "$ADMIN_JWT"
+check "anomaly ranking over the synthetic history (Isolation Forest in the image)" '[ "$CODE" = 200 ] && [ "$(jq ".anomalies | length" <<<"$BODY")" = 10 ] && [ "$(jq ".scored" <<<"$BODY")" -gt 200 ]'
+check "...the top flags say why, in words" '[ "$(jq "[.anomalies[:5][] | select(.reasons | length > 0)] | length" <<<"$BODY")" -ge 3 ]'
+get "$AI/v1/analytics/anomalies" "$ALICE_JWT"; check "...and is admin only" '[ "$CODE" = 403 ]'
 get "$AI/v1/analytics/failures" "$ALICE_JWT"; check "a user's token gets 403" '[ "$CODE" = 403 ]'
 get "$AI/v1/analytics/accounts/$A" "$ALICE_JWT"; check "...also for profiles (even of their own account)" '[ "$CODE" = 403 ]'
 get "$AI/v1/analytics/failures" "$ADMIN_API"; check "API tokens (fct_) are not accepted by the AI service" '[ "$CODE" = 401 ]'
