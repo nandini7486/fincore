@@ -366,3 +366,35 @@ func TestNULCannotEvadeTheAuditLog(t *testing.T) {
 		t.Fatalf("unmatched path = %d, want 404", rec.Code)
 	}
 }
+
+// One client sending many logins is refused BEFORE the slow password hash,
+// whichever accounts it targets: otherwise it could keep every hashing slot
+// busy and queue everyone else's login. Other clients are unaffected.
+func TestLoginAttemptsPerIPAreLimitedBeforeHashing(t *testing.T) {
+	clk := &fakeClock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	m, _ := sessionEnv(t, httpapi.Limits{LoginPerIP: ratelimit.New(1.0/60, 3, 1000).WithClock(clk.now)})
+	for i := 0; i < 3; i++ {
+		email := fmt.Sprintf("nobody%d@example.com", i) // a different account each time
+		if rec := m.loginFrom(t, "203.0.113.9", email, "wrong guess number 1"); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d = %d, want 401", i, rec.Code)
+		}
+	}
+	start := time.Now()
+	for i := 0; i < 20; i++ {
+		limited(t, m.loginFrom(t, "203.0.113.9", "spray@example.com", "wrong guess number 2"))
+	}
+	// argon2id takes tens of milliseconds per attempt; 20 refusals that
+	// skipped it take a few milliseconds in all.
+	if d := time.Since(start); d > 300*time.Millisecond {
+		t.Errorf("20 refused attempts took %s: the password was still hashed", d)
+	}
+	// Even the right password, from this client, waits for the refill.
+	limited(t, m.loginFrom(t, "203.0.113.9", "alice@example.com", alicePassword))
+	if rec := m.loginFrom(t, "198.51.100.1", "alice@example.com", alicePassword); rec.Code != http.StatusOK {
+		t.Fatalf("another client = %d, want 200", rec.Code)
+	}
+	clk.add(61 * time.Second)
+	if rec := m.loginFrom(t, "203.0.113.9", "alice@example.com", alicePassword); rec.Code != http.StatusOK {
+		t.Fatalf("after refill = %d, want 200", rec.Code)
+	}
+}

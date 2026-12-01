@@ -2,7 +2,6 @@ package notifications_test
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -63,12 +62,8 @@ func newWorld(t *testing.T) *world {
 
 func (w *world) move(fn func(context.Context, pgx.Tx, payments.Request) (payments.Payment, error), r payments.Request) {
 	w.t.Helper()
-	var ruleErr *payments.RuleError
 	err := db.WithTx(context.Background(), w.db.App, func(tx pgx.Tx) error {
 		_, err := fn(context.Background(), tx, r)
-		if errors.As(err, &ruleErr) {
-			return nil
-		}
 		return err
 	})
 	if err != nil {
@@ -157,14 +152,14 @@ func TestMessage(t *testing.T) {
 	name := "Alice"
 	empty := ""
 	for _, tc := range []struct {
-		ev     payments.SucceededEvent
+		ev     outbox.SucceededEvent
 		sender *string
 		want   string
 	}{
-		{payments.SucceededEvent{Type: payments.Transfer, AmountMinor: 200000}, &name, "You received ₹2,000.00 from Alice."},
-		{payments.SucceededEvent{Type: payments.Transfer, AmountMinor: 1}, nil, "You received ₹0.01."},
-		{payments.SucceededEvent{Type: payments.Transfer, AmountMinor: 1}, &empty, "You received ₹0.01."},
-		{payments.SucceededEvent{Type: payments.TopUp, AmountMinor: 12345678}, nil, "₹1,23,456.78 was added to your account."},
+		{outbox.SucceededEvent{Type: string(payments.Transfer), AmountMinor: 200000}, &name, "You received ₹2,000.00 from Alice."},
+		{outbox.SucceededEvent{Type: string(payments.Transfer), AmountMinor: 1}, nil, "You received ₹0.01."},
+		{outbox.SucceededEvent{Type: string(payments.Transfer), AmountMinor: 1}, &empty, "You received ₹0.01."},
+		{outbox.SucceededEvent{Type: string(payments.TopUp), AmountMinor: 12345678}, nil, "₹1,23,456.78 was added to your account."},
 	} {
 		if got := notifications.Message(tc.ev, tc.sender); got != tc.want {
 			t.Errorf("Message(%+v) = %q, want %q", tc.ev, got, tc.want)

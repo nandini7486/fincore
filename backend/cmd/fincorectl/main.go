@@ -105,7 +105,6 @@ func openPool(ctx context.Context) (*pgxpool.Pool, error) {
 }
 
 func userCreate(args []string) error {
-
 	fs := flag.NewFlagSet("user create", flag.ContinueOnError)
 	name := fs.String("name", "", "display name")
 	email := fs.String("email", "", "email address")

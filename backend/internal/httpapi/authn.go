@@ -41,6 +41,7 @@ type authDeps struct {
 	signer   *auth.Signer
 	failures *ratelimit.Limiter
 	account  *ratelimit.Limiter
+	loginIP  *ratelimit.Limiter
 	metrics  *metrics.HTTP
 }
 
@@ -56,6 +57,12 @@ func accountKey(email string) string {
 // password included: otherwise guessing could continue and a success would
 // still show. The caller refunds the attempt when the password is right.
 func (a authDeps) reserveAttempt(w http.ResponseWriter, r *http.Request, key string) bool {
+	if ok, wait := a.loginIP.Allow(httpx.ClientKey(r)); !ok {
+		a.metrics.RateLimited("login_ip")
+		w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(wait)))
+		httpx.WriteError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "Too many password attempts from this address. Retry later.")
+		return false
+	}
 	ok, wait := a.account.Allow(key)
 	if ok {
 		return true
@@ -68,9 +75,7 @@ func (a authDeps) reserveAttempt(w http.ResponseWriter, r *http.Request, key str
 }
 
 func writeTokens(w http.ResponseWriter, t auth.Tokens) {
-	// Tokens must never be cached by a browser or proxy.
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Pragma", "no-cache") // Cache-Control: no-store is set for every response
 	now := time.Now()
 	httpx.WriteJSON(w, http.StatusOK, tokenResponse{
 		AccessToken:      t.AccessToken,
@@ -184,6 +189,9 @@ func (a authDeps) refresh(w http.ResponseWriter, r *http.Request) {
 // POST /api/v1/auth/logout: ends the session the refresh token belongs to.
 // Always 204, so it cannot be used to test whether a token is valid.
 func (a authDeps) logout(w http.ResponseWriter, r *http.Request) {
+	if !a.enabled(w, r) {
+		return
+	}
 	var req refreshRequest
 	if err := decodeJSONBody(w, r, &req, maxAuthBodyBytes); err != nil || req.RefreshToken == "" {
 		httpx.WriteError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Body must be {\"refresh_token\": ...}.")
@@ -222,8 +230,6 @@ func (a authDeps) logoutAll(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-var errPasswordChangedConcurrently = errors.New("password changed concurrently")
-
 type passwordChangeRequest struct {
 	CurrentPassword string `json:"current_password"`
 	NewPassword     string `json:"new_password"`
@@ -244,83 +250,29 @@ func (a authDeps) changePassword(w http.ResponseWriter, r *http.Request) {
 	if !a.reserveAttempt(w, r, key) {
 		return
 	}
-	uid := id.UserID
-	var hash *string
-	if err := a.db.QueryRow(r.Context(), `SELECT password_hash FROM users WHERE id = $1`, id.UserID).Scan(&hash); err != nil {
-		a.account.Refund(key)
-		httpx.WriteInternalError(w, r, err)
-		return
+	t, err := auth.ChangePassword(r.Context(), a.db, a.signer, id.UserID, httpx.ClientIP(r), req.CurrentPassword, req.NewPassword)
+	if !errors.Is(err, auth.ErrWrongCurrentPassword) {
+		a.account.Refund(key) // only a wrong current password is a guess
 	}
-	if hash == nil {
-		a.account.Refund(key)
+	var policy *auth.PolicyError
+	switch {
+	case errors.Is(err, auth.ErrWrongCurrentPassword):
+		httpx.WriteError(w, r, http.StatusForbidden, "INVALID_CURRENT_PASSWORD", "The current password is incorrect.")
+	case errors.Is(err, auth.ErrPasswordNotSet):
 		httpx.WriteError(w, r, http.StatusConflict, "PASSWORD_NOT_SET",
 			"This account has no password. An operator must set the first one.")
-		return
-	}
-	ok, err := auth.VerifyPassword(r.Context(), req.CurrentPassword, *hash)
-	if err != nil {
-		a.account.Refund(key)
-		httpx.WriteInternalError(w, r, err)
-		return
-	}
-	if !ok {
-		audit.WriteBestEffort(r.Context(), a.db, audit.Entry{
-			ActorUserID: &uid, Action: "user.password_change", Outcome: audit.Failure, IPAddress: httpx.ClientIP(r),
-			Details: map[string]any{"reason": "wrong_current_password"},
-		})
-		httpx.WriteError(w, r, http.StatusForbidden, "INVALID_CURRENT_PASSWORD", "The current password is incorrect.")
-		return
-	}
-	a.account.Refund(key)
-	if auth.NormalizePassword(req.NewPassword) == auth.NormalizePassword(req.CurrentPassword) {
+	case errors.Is(err, auth.ErrPasswordUnchanged):
 		httpx.WriteError(w, r, http.StatusBadRequest, "PASSWORD_UNCHANGED", "The new password must differ from the current one.")
-		return
-	}
-
-	var t auth.Tokens
-	err = db.WithTx(r.Context(), a.db, func(tx pgx.Tx) error {
-		// The current password was verified outside the transaction (it is
-		// slow). Lock the row and make sure it is still the hash that was
-		// verified: two concurrent changes must not both win.
-		var locked *string
-		if err := tx.QueryRow(r.Context(), `SELECT password_hash FROM users WHERE id = $1 FOR UPDATE`, id.UserID).Scan(&locked); err != nil {
-			return err
-		}
-		if locked == nil || *locked != *hash {
-			return errPasswordChangedConcurrently
-		}
-		if err := auth.SetPassword(r.Context(), tx, id.UserID, req.NewPassword); err != nil {
-			return err
-		}
-		if err := audit.Write(r.Context(), tx, audit.Entry{
-			ActorUserID: &uid, Action: "user.password_change", Outcome: audit.Success, IPAddress: httpx.ClientIP(r),
-			ResourceType: "user", ResourceID: uid,
-		}); err != nil {
-			return err
-		}
-		if a.signer == nil {
-			return nil
-		}
-		var err error
-		t, err = auth.StartSession(r.Context(), tx, a.signer, id.UserID)
-		return err
-	})
-	if errors.Is(err, errPasswordChangedConcurrently) {
+	case errors.Is(err, auth.ErrPasswordChangedConcurrently):
 		httpx.WriteError(w, r, http.StatusConflict, "PASSWORD_CHANGED_CONCURRENTLY",
 			"The password was changed by another request. Log in again with the new password.")
-		return
-	}
-	if errors.Is(err, auth.ErrWeakPassword) {
-		httpx.WriteError(w, r, http.StatusBadRequest, "WEAK_PASSWORD", strings.TrimPrefix(err.Error(), auth.ErrWeakPassword.Error()+": "))
-		return
-	}
-	if err != nil {
+	case errors.As(err, &policy):
+		httpx.WriteError(w, r, http.StatusBadRequest, "WEAK_PASSWORD", policy.Reason)
+	case err != nil:
 		httpx.WriteInternalError(w, r, err)
-		return
-	}
-	if a.signer == nil {
+	case a.signer == nil:
 		w.WriteHeader(http.StatusNoContent)
-		return
+	default:
+		writeTokens(w, t)
 	}
-	writeTokens(w, t)
 }

@@ -1,4 +1,4 @@
-// Package reconcile checks that FinCore's books balance (NFR-03).
+// Package reconcile checks that FinCore's books balance.
 //
 // The ledger is the source of truth; account balances are a projection of
 // it kept for fast reads. Reconciliation proves the two agree and that every
@@ -72,7 +72,7 @@ func (r Report) OK() bool {
 
 // Run reconciles inside a REPEATABLE READ snapshot, so payments committed
 // while it runs cannot produce false findings, and writes a
-// reconciliation.run audit record in the same transaction (Blueprint §8.3).
+// reconciliation.run audit record in the same transaction.
 func Run(ctx context.Context, b db.SnapshotBeginner) (Report, error) {
 	var rep Report
 	err := db.WithSnapshotTx(ctx, b, func(tx pgx.Tx) error {

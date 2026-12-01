@@ -1,8 +1,7 @@
 // Package payments moves money between accounts: user-to-user transfers
-// (FR-01 to FR-05) and treasury top-ups (FR-10).
+// and treasury top-ups.
 //
-// Every money movement follows one path, inside one database transaction
-// (Blueprint §6.1, NFR-02, NFR-03):
+// Every money movement follows one path, inside one database transaction:
 //
 //  1. Lock both account rows in one statement, in ID order.
 //  2. Check the business rules while the locks are held.
@@ -13,7 +12,7 @@
 //  6. Write the payment.create / topup.create audit record.
 //
 // The caller commits, so all of it becomes visible together or not at all.
-// Idempotency (Phase 3) wraps this path; see package idempotency.
+// Idempotency wraps this path; see package idempotency.
 package payments
 
 import (
@@ -26,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/nandini7486/fincore/backend/internal/accounts"
 	"github.com/nandini7486/fincore/backend/internal/audit"
 	"github.com/nandini7486/fincore/backend/internal/money"
 	"github.com/nandini7486/fincore/backend/internal/outbox"
@@ -39,7 +39,7 @@ const (
 	TopUp    Type = "TOPUP"
 )
 
-// Failure reasons stored on FAILED payments (FR-08).
+// Failure reasons stored on FAILED payments.
 const (
 	ReasonInsufficientFunds = "INSUFFICIENT_FUNDS"
 	ReasonAccountInactive   = "ACCOUNT_INACTIVE"
@@ -65,13 +65,12 @@ var (
 // additionally audits it as authz.denied (ADR 0001).
 var ErrSenderNotOwned = fmt.Errorf("%w: owned by another user", ErrSenderNotFound)
 
-// RuleError is a business-rule failure (FR-08). The FAILED payment has been
-// written to the transaction, which the caller should still commit.
-type RuleError struct {
-	Payment Payment
-}
-
-func (e *RuleError) Error() string { return "payment failed: " + *e.Payment.FailureReason }
+// Payment statuses. A business-rule failure is not an error: the payment is
+// stored as FAILED with its reason, and the caller commits it like a success.
+const (
+	StatusSuccess = "SUCCESS"
+	StatusFailed  = "FAILED"
+)
 
 // Request describes one money movement. Amount is in minor units, within
 // (0, money.MaxAmount]. Account IDs may be in any case.
@@ -96,7 +95,7 @@ type Payment struct {
 	CreatedAt     time.Time
 }
 
-// Timeouts for money-moving transactions (NFR-02). A request that cannot
+// Timeouts for money-moving transactions. A request that cannot
 // get its locks quickly fails with ErrBusy instead of queueing forever.
 const (
 	lockTimeout      = "2s"
@@ -130,9 +129,7 @@ type lockedAccount struct {
 func CreateTransfer(ctx context.Context, tx pgx.Tx, r Request) (Payment, error) {
 	r.Type = Transfer
 	r.SenderID, r.ReceiverID = strings.ToLower(r.SenderID), strings.ToLower(r.ReceiverID)
-	return execute(ctx, tx, r, func(sender lockedAccount) bool {
-		return sender.typ == "USER" && sender.userID != nil && *sender.userID == r.InitiatedBy
-	})
+	return execute(ctx, tx, r)
 }
 
 // CreateTopUp moves money from the treasury into a user account. Only
@@ -150,12 +147,10 @@ func CreateTopUp(ctx context.Context, tx pgx.Tx, r Request) (Payment, error) {
 	if r.ReceiverID == r.SenderID {
 		return Payment{}, ErrReceiverNotFound // the treasury cannot top itself up
 	}
-	return execute(ctx, tx, r, func(sender lockedAccount) bool {
-		return sender.typ == "TREASURY"
-	})
+	return execute(ctx, tx, r)
 }
 
-func execute(ctx context.Context, tx pgx.Tx, r Request, senderAllowed func(lockedAccount) bool) (Payment, error) {
+func execute(ctx context.Context, tx pgx.Tx, r Request) (Payment, error) {
 	if r.SenderID == r.ReceiverID {
 		// The HTTP layer rejects this as a 400; the database also refuses it.
 		return Payment{}, fmt.Errorf("sender and receiver must differ")
@@ -200,23 +195,26 @@ func execute(ctx context.Context, tx pgx.Tx, r Request, senderAllowed func(locke
 	if !ok {
 		return Payment{}, ErrSenderNotFound
 	}
-	if !senderAllowed(sender) {
+	// A transfer must come from the caller's own user account; a top-up
+	// from the treasury.
+	if r.Type == Transfer && (sender.typ != accounts.TypeUser || sender.userID == nil || *sender.userID != r.InitiatedBy) ||
+		r.Type == TopUp && sender.typ != accounts.TypeTreasury {
 		return Payment{}, ErrSenderNotOwned
 	}
 	receiver, ok := locked[r.ReceiverID]
-	if !ok || receiver.typ != "USER" {
+	if !ok || receiver.typ != accounts.TypeUser {
 		return Payment{}, ErrReceiverNotFound
 	}
 
-	// Business rules (FR-02, FR-03). Order matters only for which reason is
+	// Business rules. Order matters only for which reason is
 	// reported when several apply.
 	var reason string
 	switch {
-	case sender.status != "ACTIVE" || receiver.status != "ACTIVE":
+	case sender.status != accounts.StatusActive || receiver.status != accounts.StatusActive:
 		reason = ReasonAccountInactive
 	case sender.currency != r.Currency || receiver.currency != r.Currency:
 		reason = ReasonCurrencyMismatch
-	case sender.typ == "USER" && sender.balance < r.Amount:
+	case sender.typ == accounts.TypeUser && sender.balance < r.Amount:
 		// The treasury may go negative: its balance is the money issued.
 		reason = ReasonInsufficientFunds
 	}
@@ -238,17 +236,14 @@ func execute(ctx context.Context, tx pgx.Tx, r Request, senderAllowed func(locke
 	if err := writeAudit(ctx, tx, r, p); err != nil {
 		return Payment{}, MapDBError(err)
 	}
-	if reason != "" {
-		return p, &RuleError{Payment: p}
-	}
 	return p, nil
 }
 
 func insertPayment(ctx context.Context, tx pgx.Tx, r Request, reason string) (Payment, error) {
-	status := "SUCCESS"
+	status := StatusSuccess
 	var failure *string
 	if reason != "" {
-		status = "FAILED"
+		status = StatusFailed
 		failure = &reason
 	}
 	p := Payment{Type: r.Type, SenderID: r.SenderID, ReceiverID: r.ReceiverID,
@@ -290,18 +285,6 @@ func move(ctx context.Context, tx pgx.Tx, p Payment) error {
 	return nil
 }
 
-// SucceededEvent is the outbox payload for payment.succeeded and
-// topup.succeeded. Consumers read it instead of re-querying the payment.
-type SucceededEvent struct {
-	PaymentID         string `json:"payment_id"`
-	Type              Type   `json:"type"`
-	SenderAccountID   string `json:"sender_account_id"`
-	ReceiverAccountID string `json:"receiver_account_id"`
-	AmountMinor       int64  `json:"amount_minor"`
-	Currency          string `json:"currency"`
-	InitiatedBy       string `json:"initiated_by_user_id"`
-}
-
 // writeEvent records the payment.succeeded / topup.succeeded outbox event
 // in the payment's own transaction: it exists only if the money moved.
 func writeEvent(ctx context.Context, tx pgx.Tx, r Request, p Payment) error {
@@ -309,9 +292,9 @@ func writeEvent(ctx context.Context, tx pgx.Tx, r Request, p Payment) error {
 	if p.Type == TopUp {
 		eventType = outbox.TopUpSucceeded
 	}
-	return outbox.Write(ctx, tx, eventType, p.ID, SucceededEvent{
+	return outbox.Write(ctx, tx, eventType, p.ID, outbox.SucceededEvent{
 		PaymentID:         p.ID,
-		Type:              p.Type,
+		Type:              string(p.Type),
 		SenderAccountID:   p.SenderID,
 		ReceiverAccountID: p.ReceiverID,
 		AmountMinor:       p.Amount,

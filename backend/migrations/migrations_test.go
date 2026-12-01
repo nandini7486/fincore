@@ -173,6 +173,83 @@ func TestMigrations(t *testing.T) {
 		})
 	})
 
+	t.Run("PROCESSING status no longer allowed", func(t *testing.T) {
+		inTx(t, conn, func(tx pgx.Tx) {
+			f := seed(t, tx)
+			_, err := tx.Exec(ctx, `
+				INSERT INTO payments (type, sender_account_id, receiver_account_id, amount, currency,
+				                      status, initiated_by_user_id, request_id)
+				VALUES ('TRANSFER', $1, $2, 100, 'INR', 'PROCESSING', $3, 'req-test')`, f.alice, f.bob, f.user)
+			wantSQLState(t, err, sqlstateCheckViolation)
+		})
+	})
+
+	// Payments must use the right kinds of account.
+	for name, stmt := range map[string]string{
+		"top-up from a user account": `INSERT INTO payments (type, sender_account_id, receiver_account_id, amount, currency,
+			status, initiated_by_user_id, request_id) VALUES ('TOPUP', $1, $2, 100, 'INR', 'SUCCESS', $3, 'req-test')`,
+		"transfer from the treasury": `INSERT INTO payments (type, sender_account_id, receiver_account_id, amount, currency,
+			status, initiated_by_user_id, request_id)
+			SELECT 'TRANSFER', id, $2, 100, 'INR', 'SUCCESS', $3, 'req-test' FROM accounts WHERE type = 'TREASURY' AND $1::uuid IS NOT NULL`,
+		"payment into the treasury": `INSERT INTO payments (type, sender_account_id, receiver_account_id, amount, currency,
+			status, initiated_by_user_id, request_id)
+			SELECT 'TRANSFER', $1, id, 100, 'INR', 'SUCCESS', $3, 'req-test' FROM accounts WHERE type = 'TREASURY' AND $2::uuid IS NOT NULL`,
+	} {
+		t.Run(name+" rejected", func(t *testing.T) {
+			inTx(t, conn, func(tx pgx.Tx) {
+				f := seed(t, tx)
+				_, err := tx.Exec(ctx, stmt, f.alice, f.bob, f.user)
+				wantSQLState(t, err, sqlstateCheckViolation)
+			})
+		})
+	}
+	t.Run("top-up from the treasury allowed", func(t *testing.T) {
+		inTx(t, conn, func(tx pgx.Tx) {
+			f := seed(t, tx)
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO payments (type, sender_account_id, receiver_account_id, amount, currency,
+				                      status, initiated_by_user_id, request_id)
+				SELECT 'TOPUP', id, $1, 100, 'INR', 'SUCCESS', $2, 'req-test' FROM accounts WHERE type = 'TREASURY'`,
+				f.alice, f.user); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+
+	// A stored idempotency response is complete or absent.
+	for name, stmt := range map[string]string{
+		"status without body": `INSERT INTO idempotency_records (user_id, key, request_hash, response_status)
+			VALUES ($1, 'k', sha256('x'::bytea), 201)`,
+		"body without status": `INSERT INTO idempotency_records (user_id, key, request_hash, response_body)
+			VALUES ($1, 'k', sha256('x'::bytea), '{}')`,
+		"payment without response": `INSERT INTO idempotency_records (user_id, key, request_hash, payment_id)
+			VALUES ($1, 'k', sha256('x'::bytea), $2)`,
+	} {
+		t.Run("idempotency "+name+" rejected", func(t *testing.T) {
+			inTx(t, conn, func(tx pgx.Tx) {
+				f := seed(t, tx)
+				args := []any{f.user}
+				if strings.Contains(stmt, "$2") {
+					args = append(args, f.payment)
+				}
+				_, err := tx.Exec(ctx, stmt, args...)
+				wantSQLState(t, err, sqlstateCheckViolation)
+			})
+		})
+	}
+
+	t.Run("no temporary tables for the application roles", func(t *testing.T) {
+		for _, role := range []string{"fincore_app", "fincore_ai"} {
+			inTx(t, conn, func(tx pgx.Tx) {
+				if _, err := tx.Exec(ctx, `SET LOCAL ROLE `+role); err != nil {
+					t.Fatal(err)
+				}
+				_, err := tx.Exec(ctx, `CREATE TEMP TABLE scratch (id int)`)
+				wantSQLState(t, err, sqlstateInsufficientPriv)
+			})
+		}
+	})
+
 	t.Run("only one debit per payment", func(t *testing.T) {
 		inTx(t, conn, func(tx pgx.Tx) {
 			f := seed(t, tx)

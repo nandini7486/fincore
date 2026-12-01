@@ -18,7 +18,7 @@ for tool in go curl jq uuidgen psql; do
   command -v "$tool" >/dev/null || { echo "missing required tool: $tool" >&2; exit 2; }
 done
 
-ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+. "$(dirname "$0")/lib.sh"
 WORK=$(mktemp -d)
 DB="fincore_smoke_$(date +%s)_$$"
 PORT=${FINCORE_SMOKE_PORT:-18181}
@@ -41,12 +41,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-PASS=0
-FAIL=0
-pass() { PASS=$((PASS + 1)); printf '  ok    %s\n' "$1"; }
-fail() { FAIL=$((FAIL + 1)); printf '  FAIL  %s\n' "$1"; }
-
 # req METHOD PATH TOKEN [BODY] [IDEMPOTENCY_KEY] -> sets CODE, BODY, HDRS
+# (lib.sh's req plus the response headers)
 req() {
   local method=$1 path=$2 token=$3 body=${4:-} key=${5:-}
   local args=(-s -X "$method" -o "$WORK/body" -D "$WORK/hdrs" -w '%{http_code}')
@@ -226,6 +222,4 @@ if [ -s "$WORK/api.log" ] && [ -s "$WORK/worker.log" ]; then pass "server and wo
 if grep -q 'fct_' "$WORK/api.log" "$WORK/worker.log"; then fail "a token appeared in a server log"; else pass "no tokens in server or worker logs"; fi
 if grep -qE 'fcr_|eyJ|'"$ALICE_PW|$NEW_PW" "$WORK/api.log" "$WORK/worker.log"; then fail "a refresh token, access token or password appeared in a server log"; else pass "no refresh tokens, access tokens or passwords in logs"; fi
 
-echo
-echo "smoke: $PASS passed, $FAIL failed"
-[ "$FAIL" -eq 0 ]
+finish smoke

@@ -1,6 +1,6 @@
 package main
 
-// Process-level failure tests (Blueprint §10, NFR-06). These build and run
+// Process-level failure tests. These build and run
 // the real API binary, then kill it or shut it down in the middle of a
 // payment, and check what reached the database.
 
@@ -338,7 +338,7 @@ func TestServerKilledMidPaymentThenRestarted(t *testing.T) {
 
 // On SIGTERM (a deploy or scale-down) the server stops accepting new
 // connections but lets the in-flight payment finish and commit, then exits
-// cleanly (NFR-06).
+// cleanly.
 func TestGracefulShutdownFinishesInFlightPayment(t *testing.T) {
 	if testing.Short() {
 		t.Skip("process test")

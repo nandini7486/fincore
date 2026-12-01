@@ -29,7 +29,7 @@ func scanPayment(row pgx.Row) (Payment, error) {
 }
 
 // GetForUser returns a payment if userID owns its sender or receiver
-// account (FR-06).
+// account.
 func GetForUser(ctx context.Context, q db.DBTX, paymentID, userID string) (Payment, error) {
 	var p Payment
 	var visible bool

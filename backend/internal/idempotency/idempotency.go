@@ -1,5 +1,4 @@
-// Package idempotency makes money-moving requests safe to retry (NFR-01,
-// Blueprint §6.3).
+// Package idempotency makes money-moving requests safe to retry.
 //
 // A client sends the same Idempotency-Key with every retry of one logical
 // request. The first request to claim the key does the work; any later
@@ -24,7 +23,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/nandini7486/fincore/backend/internal/platform/db"
 )
 
 // MaxKeyLength matches the CHECK constraint on idempotency_records.key.
@@ -156,9 +155,7 @@ const CleanupBatch = 1000
 
 // DeleteExpired removes idempotency records whose 24-hour window has passed,
 // in batches, and returns how many it deleted. Run by the worker.
-func DeleteExpired(ctx context.Context, q interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}) (int64, error) {
+func DeleteExpired(ctx context.Context, q db.DBTX) (int64, error) {
 	var total int64
 	for {
 		tag, err := q.Exec(ctx, `

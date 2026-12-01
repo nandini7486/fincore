@@ -46,6 +46,13 @@ type TxBeginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
+// Pool is what most callers need from *pgxpool.Pool: run queries and open
+// transactions.
+type Pool interface {
+	DBTX
+	TxBeginner
+}
+
 // WithTx runs fn in a transaction. It commits if fn returns nil and rolls
 // back otherwise (including on panic). This is the single place where
 // FinCore's transaction boundaries are opened and closed.

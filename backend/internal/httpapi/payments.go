@@ -26,7 +26,7 @@ import (
 
 const maxPaymentBodyBytes = 4 << 10
 
-// paymentResponse is the public JSON shape of a payment (Blueprint §7).
+// paymentResponse is the public JSON shape of a payment.
 type paymentResponse struct {
 	PaymentID         string    `json:"payment_id"`
 	Type              string    `json:"type"`
@@ -72,7 +72,7 @@ type createTopUpRequest struct {
 }
 
 // validationError is a 400 with a specific code. Money endpoints audit
-// these as request.validation_failed (Blueprint §8.3).
+// these as request.validation_failed.
 type validationError struct {
 	code, message string
 }
@@ -175,6 +175,12 @@ func createTopUp(p Pool) http.HandlerFunc {
 		id, _ := auth.FromContext(r.Context())
 		accountID := chi.URLParam(r, "accountID")
 
+		// A malformed account ID is the same 404 as a missing account,
+		// whatever else is wrong with the request.
+		if !ids.IsUUID(accountID) {
+			httpx.WriteError(w, r, http.StatusNotFound, "ACCOUNT_NOT_FOUND", "Account not found.")
+			return
+		}
 		key, verr := idempotencyKey(r)
 		if verr != nil {
 			rejectInvalid(w, r, p, id.UserID, verr)
@@ -184,10 +190,6 @@ func createTopUp(p Pool) http.HandlerFunc {
 		if err := decodeJSONBody(w, r, &req, maxPaymentBodyBytes); err != nil {
 			rejectInvalid(w, r, p, id.UserID, &validationError{"INVALID_REQUEST",
 				"Request body must be a JSON object with amount and currency."})
-			return
-		}
-		if !ids.IsUUID(accountID) {
-			httpx.WriteError(w, r, http.StatusNotFound, "ACCOUNT_NOT_FOUND", "Account not found.")
 			return
 		}
 		amount, verr := validateAmountAndCurrency(req.Amount, req.Currency)
@@ -250,15 +252,14 @@ var (
 	errIdempotencyConflict = errors.New("idempotency key reused with a different request")
 )
 
-// runMoneyRequest runs one money movement in a single transaction
-// (Blueprint §6.1):
+// runMoneyRequest runs one money movement in a single transaction:
 //
 //  1. Set lock and statement timeouts.
 //  2. Claim the Idempotency-Key. A completed identical request is replayed;
 //     a different request with the same key is a conflict. Either way the
 //     transaction rolls back without writing anything.
 //  3. Move the money. A business-rule failure still commits: the FAILED
-//     payment and its 422 response must be stored (§6.4).
+//     payment and its 422 response must be stored.
 //  4. Store the exact response with the key, then commit.
 //
 // Any other error rolls everything back, including the claim, so a retry
@@ -283,10 +284,11 @@ func runMoneyRequest(r *http.Request, p Pool, m moneyRequest) (moneyResult, erro
 		}
 
 		pay, err := m.run(tx)
-		var ruleErr *payments.RuleError
 		switch {
-		case errors.As(err, &ruleErr):
-			pay = ruleErr.Payment
+		case err != nil:
+			return err
+		case pay.Status == payments.StatusFailed:
+			// Still committed: the FAILED payment and its 422 are stored.
 			reason := *pay.FailureReason
 			res.status = http.StatusUnprocessableEntity
 			res.body, err = json.Marshal(httpx.ErrorBody{Error: httpx.ErrorDetail{
@@ -295,8 +297,6 @@ func runMoneyRequest(r *http.Request, p Pool, m moneyRequest) (moneyResult, erro
 				RequestID: reqctx.RequestID(ctx),
 				PaymentID: pay.ID,
 			}})
-		case err != nil:
-			return err
 		default:
 			res.status = http.StatusCreated
 			res.body, err = json.Marshal(toPaymentResponse(pay))

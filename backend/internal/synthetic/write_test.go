@@ -328,12 +328,7 @@ func TestReplayThroughRealPaymentCode(t *testing.T) {
 			} else {
 				got, err = payments.CreateTransfer(ctx, tx, req)
 			}
-			var rule *payments.RuleError
-			if errors.As(err, &rule) {
-				got = rule.Payment
-				return nil // a FAILED payment is committed
-			}
-			return err
+			return err // a FAILED payment is not an error: it is committed
 		})
 		if err != nil {
 			t.Fatalf("payment %d (%+v): real code returned %v", i, x, err)

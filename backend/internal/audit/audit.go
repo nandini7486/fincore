@@ -1,5 +1,4 @@
-// Package audit writes records to the append-only audit_log table
-// (Blueprint §8.3).
+// Package audit writes records to the append-only audit_log table.
 //
 // Money-moving actions call Write with the same transaction as the money
 // change, so the audit record and the change commit or roll back together.

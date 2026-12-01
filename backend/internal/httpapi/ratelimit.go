@@ -23,6 +23,13 @@ type Limits struct {
 	// from any IP: stops password spraying across many addresses. A correct
 	// password refunds its attempt (ADR 0008).
 	LoginPerAccount *ratelimit.Limiter
+	// LoginPerIP: password attempts (login and password change) per client,
+	// whatever the outcome, checked BEFORE the slow password hash. Without
+	// it one client could keep every hashing slot busy and queue everyone
+	// else's login. It is generous (no person types 30 passwords a minute),
+	// and is the one limit that can refuse a correct password from a busy
+	// shared address (ADR 0008).
+	LoginPerIP *ratelimit.Limiter
 }
 
 // limitUser refuses an authenticated user's request once their bucket is

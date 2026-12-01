@@ -1,4 +1,4 @@
-"""Failure analysis (blueprint §9): FAILED payments grouped by reason and time.
+"""Failure analysis: FAILED payments grouped by reason and time.
 
 Deterministic SQL, not ML: it answers "what is failing, how much, since
 when". Amounts are decimal strings computed from integer paise.

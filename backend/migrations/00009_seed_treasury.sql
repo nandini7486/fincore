@@ -1,6 +1,6 @@
 -- +goose Up
 -- The single INR treasury account: the double-entry source of all money
--- issued into FinCore via top-ups (Blueprint FR-10).
+-- issued into FinCore via top-ups.
 INSERT INTO accounts (type, currency) VALUES ('TREASURY', 'INR');
 
 -- +goose Down

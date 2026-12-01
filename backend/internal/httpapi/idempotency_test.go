@@ -175,7 +175,7 @@ func TestIdempotencyKeyIsRequiredAndValidated(t *testing.T) {
 	}
 }
 
-// After 24 hours a key may be reused for a new request (NFR-01).
+// After 24 hours a key may be reused for a new request.
 func TestExpiredKeyCanBeReused(t *testing.T) {
 	m := fundedAlice(t)
 	key := newKey()

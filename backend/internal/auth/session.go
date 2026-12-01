@@ -42,16 +42,10 @@ type Tokens struct {
 	FamilyID         string
 }
 
-// Pool is what session operations need from *pgxpool.Pool.
-type Pool interface {
-	db.DBTX
-	db.TxBeginner
-}
-
 // Login checks email and password and starts a new session (a new refresh
 // token family). Every failure is ErrInvalidCredentials and costs one
 // argon2id verification, whether or not the email exists.
-func Login(ctx context.Context, p Pool, s *Signer, email, password string) (Tokens, error) {
+func Login(ctx context.Context, p db.Pool, s *Signer, email, password string) (Tokens, error) {
 	// An email PostgreSQL cannot even store (NUL, invalid UTF-8) or longer
 	// than any stored one cannot match a user: same answer, same cost.
 	if strings.ContainsRune(email, 0) || !utf8.ValidString(email) || len(email) > 320 {
@@ -132,7 +126,7 @@ func StartSession(ctx context.Context, tx pgx.Tx, s *Signer, userID string) (Tok
 // Two concurrent refreshes with the same token are treated the same way:
 // one succeeds, the other is a reuse and revokes the family. Strict by
 // design (ADR 0007); a client must not share one refresh token.
-func Refresh(ctx context.Context, p Pool, s *Signer, refresh string) (Tokens, error) {
+func Refresh(ctx context.Context, p db.Pool, s *Signer, refresh string) (Tokens, error) {
 	if !strings.HasPrefix(refresh, refreshPrefix) || len(refresh) > 100 {
 		return Tokens{}, ErrInvalidRefreshToken
 	}

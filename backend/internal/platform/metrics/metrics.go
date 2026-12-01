@@ -1,4 +1,4 @@
-// Package metrics exposes Prometheus metrics (Blueprint NFR-07).
+// Package metrics exposes Prometheus metrics.
 //
 // Metrics are served on their own listener (METRICS_ADDR, default :9090),
 // never on the public API port: they are internal operational data, so they
@@ -76,7 +76,7 @@ func NewHTTP(reg prometheus.Registerer) *HTTP {
 		}),
 		rateLimited: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "fincore_rate_limited_total",
-			Help: "Requests refused with 429, by limit (auth_failure, user, money_write).",
+			Help: "Requests refused with 429, by limit (auth_failure, login_ip, login_account, user, money_write).",
 		}, []string{"limit"}),
 	}
 	reg.MustRegister(h.requests, h.duration, h.inFlight, h.rateLimited)

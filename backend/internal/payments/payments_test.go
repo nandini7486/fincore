@@ -69,21 +69,14 @@ func (f *fixture) account(owner string) string {
 }
 
 // run executes a payment the way the API does: as fincore_app, committing
-// business-rule failures and rolling back everything else.
+// SUCCESS and FAILED payments alike and rolling back on any error.
 func (f *fixture) run(fn func(context.Context, pgx.Tx, payments.Request) (payments.Payment, error), r payments.Request) (payments.Payment, error) {
 	var p payments.Payment
-	var ruleErr *payments.RuleError
 	err := db.WithTx(context.Background(), f.db.App, func(tx pgx.Tx) error {
 		var err error
 		p, err = fn(context.Background(), tx, r)
-		if errors.As(err, &ruleErr) {
-			return nil
-		}
 		return err
 	})
-	if err == nil && ruleErr != nil {
-		return ruleErr.Payment, ruleErr
-	}
 	return p, err
 }
 
@@ -121,7 +114,7 @@ func (f *fixture) count(sql string, args ...any) int {
 	return n
 }
 
-// assertInvariants runs the real reconciler (NFR-03) after every test, so
+// assertInvariants runs the real reconciler after every test, so
 // the payment tests and fincorectl reconcile share one definition of
 // "the books balance".
 func (f *fixture) assertInvariants() {
@@ -188,11 +181,10 @@ func TestBusinessRuleFailuresAreStoredWithoutMovingMoney(t *testing.T) {
 
 	t.Run("insufficient funds", func(t *testing.T) {
 		p, err := f.transfer(alice, aliceAcct, bobAcct, 10001)
-		var ruleErr *payments.RuleError
-		if !errors.As(err, &ruleErr) || *ruleErr.Payment.FailureReason != payments.ReasonInsufficientFunds {
-			t.Fatalf("err = %v, want INSUFFICIENT_FUNDS", err)
+		if err != nil || p.FailureReason == nil || *p.FailureReason != payments.ReasonInsufficientFunds {
+			t.Fatalf("payment = %+v, %v; want FAILED with INSUFFICIENT_FUNDS", p, err)
 		}
-		if p.Status != "FAILED" || p.ID == "" {
+		if p.Status != payments.StatusFailed || p.ID == "" {
 			t.Fatalf("payment = %+v", p)
 		}
 		if n := f.count(`SELECT count(*) FROM payments WHERE id = $1 AND status = 'FAILED' AND failure_reason = 'INSUFFICIENT_FUNDS'`, p.ID); n != 1 {
@@ -204,8 +196,8 @@ func TestBusinessRuleFailuresAreStoredWithoutMovingMoney(t *testing.T) {
 	})
 
 	t.Run("exact balance succeeds", func(t *testing.T) {
-		if _, err := f.transfer(alice, aliceAcct, bobAcct, 10000); err != nil {
-			t.Fatal(err)
+		if p, err := f.transfer(alice, aliceAcct, bobAcct, 10000); err != nil || p.Status != payments.StatusSuccess {
+			t.Fatalf("payment = %+v, %v; want SUCCESS", p, err)
 		}
 		if got := f.balance(aliceAcct); got != 0 {
 			t.Fatalf("alice = %d, want 0", got)
@@ -216,10 +208,9 @@ func TestBusinessRuleFailuresAreStoredWithoutMovingMoney(t *testing.T) {
 		if _, err := f.db.Owner.Exec(context.Background(), `UPDATE accounts SET status = 'FROZEN' WHERE id = $1`, aliceAcct); err != nil {
 			t.Fatal(err)
 		}
-		_, err := f.transfer(bob, bobAcct, aliceAcct, 100)
-		var ruleErr *payments.RuleError
-		if !errors.As(err, &ruleErr) || *ruleErr.Payment.FailureReason != payments.ReasonAccountInactive {
-			t.Fatalf("err = %v, want ACCOUNT_INACTIVE", err)
+		p, err := f.transfer(bob, bobAcct, aliceAcct, 100)
+		if err != nil || p.FailureReason == nil || *p.FailureReason != payments.ReasonAccountInactive {
+			t.Fatalf("payment = %+v, %v; want FAILED with ACCOUNT_INACTIVE", p, err)
 		}
 	})
 
@@ -266,7 +257,7 @@ func TestOnlyValidAccountsCanTakePart(t *testing.T) {
 }
 
 // Many simultaneous payments from one account must never overdraw it: the
-// balance check runs while the row is locked (NFR-02).
+// balance check runs while the row is locked.
 func TestConcurrentTransfersNeverOverdraw(t *testing.T) {
 	f := setup(t)
 	alice := f.user("alice@example.com", auth.RoleUser)
@@ -282,14 +273,13 @@ func TestConcurrentTransfersNeverOverdraw(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := f.transfer(alice, aliceAcct, bobAcct, 100)
-			var ruleErr *payments.RuleError
+			p, err := f.transfer(alice, aliceAcct, bobAcct, 100)
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
-			case err == nil:
+			case err == nil && p.Status == payments.StatusSuccess:
 				succeeded++
-			case errors.As(err, &ruleErr) && *ruleErr.Payment.FailureReason == payments.ReasonInsufficientFunds:
+			case err == nil && *p.FailureReason == payments.ReasonInsufficientFunds:
 				insufficient++
 			default:
 				t.Errorf("unexpected error: %v", err)

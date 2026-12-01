@@ -1,8 +1,8 @@
-// Package accounts creates and reads FinCore accounts (Blueprint FR-09).
+// Package accounts creates and reads FinCore accounts.
 //
 // An account's balance is a projection of the ledger. This package never
 // changes it: only the payment and top-up paths do, in the same transaction
-// as the matching ledger entries (Phase 2c).
+// as the matching ledger entries.
 package accounts
 
 import (
@@ -17,8 +17,16 @@ import (
 	"github.com/nandini7486/fincore/backend/internal/platform/db"
 )
 
-// SupportedCurrency is the only currency in V1 (Blueprint §1.3).
+// SupportedCurrency is the only currency in V1.
 const SupportedCurrency = "INR"
+
+// Account types and statuses, as stored.
+const (
+	TypeUser     = "USER"
+	TypeTreasury = "TREASURY"
+	StatusActive = "ACTIVE"
+	StatusFrozen = "FROZEN"
+)
 
 var (
 	ErrInvalidInput = errors.New("invalid input")
@@ -49,7 +57,7 @@ func scan(row pgx.Row) (Account, error) {
 
 // Create opens a USER account for ownerID with a zero balance and writes an
 // account.create audit record. Call it inside a transaction so the account
-// and its audit record commit together (Blueprint §8.3).
+// and its audit record commit together.
 func Create(ctx context.Context, tx db.DBTX, ownerID, currency string) (Account, error) {
 	if currency == "" {
 		currency = SupportedCurrency
