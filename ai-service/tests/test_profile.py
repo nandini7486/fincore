@@ -7,20 +7,14 @@ labels from the same run confirm that the profile surfaces each injected
 anomaly.
 """
 
-import json
 import math
-import os
-import secrets
-import subprocess
 from collections import Counter
 from collections.abc import Iterator
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import psycopg
 import pytest
-from conftest import ADMIN_URL, ROOT, make_user, with_db
+from conftest import END, Row
 from fastapi.testclient import TestClient
 from prometheus_client import CollectorRegistry
 
@@ -28,66 +22,6 @@ from fincore_ai.app import create_app
 from fincore_ai.auth import Verifier
 from fincore_ai.db import make_pool
 from fincore_ai.money import format_minor
-
-END = datetime(2026, 11, 1, tzinfo=UTC)
-SEED_ARGS = ["-seed", "42", "-users", "120", "-days", "60", "-end", "2026-11-01"]
-
-
-@dataclass(frozen=True)
-class Row:
-    sender: str
-    receiver: str
-    amount: int
-    status: str
-    reason: str | None
-    at: datetime
-
-
-@pytest.fixture(scope="module")
-def history(database: dict[str, str], tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, Any]]:
-    name = "fincore_ai_syn_" + secrets.token_hex(4)
-    with psycopg.connect(ADMIN_URL, autocommit=True) as admin:
-        admin.execute(f'CREATE DATABASE "{name}"')
-    owner_url = with_db(ADMIN_URL, name)
-    labels_path = tmp_path_factory.mktemp("labels") / "labels.json"
-    env = {**os.environ, "DATABASE_URL": owner_url}
-    try:
-        backend = ROOT / "backend"
-        migrate = ["go", "run", "./cmd/migrate", "up"]
-        subprocess.run(migrate, cwd=backend, env=env, check=True, capture_output=True)
-        out = subprocess.run(
-            ["go", "run", "./cmd/fincorectl", "seed", "synthetic", *SEED_ARGS, "-labels", str(labels_path)],
-            cwd=backend,
-            env=env,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
-        assert "the books balance" in out
-        with psycopg.connect(owner_url, autocommit=True) as owner:
-            owner.execute("SET TimeZone = 'UTC'")
-            rows = [
-                Row(str(s), str(r), a, st, fr, at)
-                for s, r, a, st, fr, at in owner.execute(
-                    "SELECT sender_account_id, receiver_account_id, amount, status, failure_reason,"
-                    " created_at FROM payments"
-                ).fetchall()
-            ]
-            found = owner.execute("SELECT id, type, status, created_at FROM accounts")
-            accounts = {str(i): (t, st, c) for i, t, st, c in found}
-            admin_id = make_user(owner, "ADMIN")
-            user_id = make_user(owner, "USER")
-        yield {
-            "ai": with_db(ADMIN_URL, name, database["login"], database["password"]),
-            "rows": rows,
-            "accounts": accounts,
-            "labels": json.loads(labels_path.read_text()),
-            "admin": admin_id,
-            "user": user_id,
-        }
-    finally:
-        with psycopg.connect(ADMIN_URL, autocommit=True) as admin:
-            admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
 
 
 @pytest.fixture(scope="module")
