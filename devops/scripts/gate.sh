@@ -46,6 +46,13 @@ UV=$(command -v uv || echo "$HOME/.local/bin/uv")
   && "$UV" run mypy src | tail -1 && "$UV" run pytest -q -p no:cacheprovider | tail -1 ); mark $?
 step "AI service end to end (containers, with the Go API)"; run_check ai-check.sh
 
+step "frontend: npm ci, lint, types, unit tests, build"
+( cd "$ROOT/frontend" && npm ci --silent && npm run -s lint && npm run -s typecheck && npm test --silent 2>&1 | tail -3 \
+  && npm run -s build >/dev/null ); mark $?
+
+step "dashboard end to end (containers, two browsers)"
+"$ROOT/devops/scripts/web-check.sh" 2>&1 | grep -E 'FAIL|passed|failed|web-check:'; mark "${PIPESTATUS[0]}"
+
 step "monitoring lint (promtool, amtool, generated files)"; run_check monitoring-lint.sh
 step "monitoring check (stack, dashboards, real alerts end to end)"; run_check monitoring-check.sh
 

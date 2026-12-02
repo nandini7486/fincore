@@ -156,3 +156,36 @@ jobs:
         env:
           FINCORE_VERSION: ci-${{ github.sha }}
         run: devops/scripts/ai-check.sh
+
+  web:
+    # The React dashboard (ADR 0015): lint, types and unit tests, then the
+    # deployed stack behind nginx with two real browsers (Playwright).
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies (lock file)
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Types
+        run: npm run typecheck
+      - name: Unit and component tests
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: Install the Playwright browser
+        run: npx playwright install --with-deps chromium
+      - name: Dashboard end to end (containers, two browsers)
+        working-directory: .
+        env:
+          FINCORE_VERSION: ci-${{ github.sha }}
+        run: devops/scripts/web-check.sh

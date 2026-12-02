@@ -3,6 +3,19 @@
 Newest first. Releases: [GitHub releases](https://github.com/nandini7486/fincore/releases).
 Check counts below are as of each phase; they are history, not current totals.
 
+- **Phase 11b: the dashboard.** React + TypeScript app, served by non-root
+  nginx with a strict CSP. Phase 11 complete.
+  - **Screens:** sign in, balances, send money, history, live notifications,
+    admin top-up, sign out (everywhere).
+  - **Payments:** amounts as strings with the API's rules, and one
+    Idempotency-Key per payment across retries.
+  - **Sessions and live updates:** single-flight token refresh, and the stream
+    read with `fetch` (token in a header, not the URL).
+  - **Behind the proxy:** the API now believes `X-Real-IP` only from
+    `TRUSTED_PROXIES`, so per-IP limits and the audit log see real clients.
+  - **Testing:** `web-check.sh` runs two Playwright browsers on the real
+    stack, also in CI.
+  - ADR 0015.
 - **Phase 11a: live notifications.**
   - `GET /api/v1/notifications/stream` (Server-Sent Events), woken by
     PostgreSQL LISTEN/NOTIFY.

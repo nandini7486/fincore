@@ -4,8 +4,10 @@ package config
 import (
 	"fmt"
 	"math"
+	"net/netip"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -24,6 +26,9 @@ type Config struct {
 	// JWTSigningKey is the base64 Ed25519 seed for access tokens
 	// (JWT_SIGNING_KEY, ADR 0007). Empty disables password login.
 	JWTSigningKey string
+	// TrustedProxies (TRUSTED_PROXIES, comma-separated CIDRs) may report
+	// the client address in X-Real-IP, e.g. the dashboard's nginx.
+	TrustedProxies []netip.Prefix
 
 	// Worker settings (cmd/worker).
 	WorkerPollInterval time.Duration // how often to look for outbox events
@@ -137,6 +142,16 @@ func Load() (Config, error) {
 			}
 			*f.dst = n
 		}
+	}
+	for _, c := range strings.Split(os.Getenv("TRUSTED_PROXIES"), ",") {
+		if c = strings.TrimSpace(c); c == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(c)
+		if err != nil {
+			return Config{}, fmt.Errorf("TRUSTED_PROXIES must be comma-separated CIDRs such as 172.16.0.0/12, got %q", c)
+		}
+		cfg.TrustedProxies = append(cfg.TrustedProxies, p.Masked())
 	}
 	return cfg, nil
 }

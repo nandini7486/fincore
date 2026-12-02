@@ -34,9 +34,13 @@ fails if any step fails. CI runs the same steps on every push and pull request.
    stop and restart, a database outage)
 6. `ai-service`: ruff, `mypy --strict`, pytest; `ai-check.sh` (containers with
    the Go API)
-7. `monitoring-lint.sh`: generated files current, promtool config, rules and
+7. `frontend`: `npm ci`, eslint, `tsc` (strict), Vitest unit and component
+   tests, build; `web-check.sh`: the dashboard behind nginx with the real API
+   and worker, and two Playwright browsers (a payment appears live in the
+   other one)
+8. `monitoring-lint.sh`: generated files current, promtool config, rules and
    rule tests, amtool config
-8. `monitoring-check.sh`: every dashboard query valid against live data; real
+9. `monitoring-check.sh`: every dashboard query valid against live data; real
    alerts (worker down, books unbalanced) fire into Alertmanager and resolve
 
 The load test (`devops/scripts/loadtest.sh`, [performance](performance/README.md))
@@ -175,6 +179,7 @@ code on purpose and confirming they fail (mutation testing):
 | Synthetic generator: each payment rule broken, reordered or off by one; loader without its emptiness guard, lock, treasury update or in-transaction reconcile (17) | rule oracle, differential replay, load tests: 17 of 17 ([ADR 0012](decisions/0012-synthetic-payment-history.md)) |
 | Account profile: percentiles, window edges, new-counterparty rule, sums, sign, ID strictness, admin check (17) | independent-computation tests: 17 of 17 |
 | Anomaly detection: look-ahead, 10-minute/3-hour edges, payee and inbound rules, night rule, subsample size, noisy feature, reversed ranking, truncation, inclusive `to`, Unicode `limit`, admin check (18) | feature unit tests, ground-truth quality test, endpoint tests: 18 of 18 ([ADR 0013](decisions/0013-anomaly-detection.md)) |
+| Dashboard: refresh not single-flight, a new key after a `503` or on every click, no de-duplication (stream or list), lone `\r` at a chunk end, no `Last-Event-ID`, three decimals allowed, token kept after sign-out, session kept after a refused refresh (10) | frontend tests: 10 of 10. The list de-duplication first survived: the stream already de-duplicates, but the first list load and the stream overlap, and a test now covers that ([ADR 0015](decisions/0015-dashboard.md)) |
 | Notification stream: no overlap window, no per-write deadline, no re-auth on heartbeat, no NOTIFY, no user filter, no per-user limit, no de-duplication, shutdown ignored (8) | stream tests: 8 of 8 ([ADR 0014](decisions/0014-live-notifications-over-sse.md)) |
 
 One lesson is recorded in [ADR 0003](decisions/0003-idempotency-claim-inside-the-transaction.md):

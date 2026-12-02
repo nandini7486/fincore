@@ -20,6 +20,7 @@ import (
 	"github.com/nandini7486/fincore/backend/internal/notifications"
 	"github.com/nandini7486/fincore/backend/internal/platform/config"
 	"github.com/nandini7486/fincore/backend/internal/platform/db"
+	"github.com/nandini7486/fincore/backend/internal/platform/httpx"
 	"github.com/nandini7486/fincore/backend/internal/platform/metrics"
 	"github.com/nandini7486/fincore/backend/internal/ratelimit"
 )
@@ -80,6 +81,11 @@ func run() error {
 		slog.Info("password login enabled", "jwt_key_id", signer.KeyID())
 	} else {
 		slog.Warn("JWT_SIGNING_KEY not set: password login disabled; API tokens still work")
+	}
+
+	httpx.SetTrustedProxies(cfg.TrustedProxies)
+	if len(cfg.TrustedProxies) > 0 {
+		slog.Info("client address taken from X-Real-IP for trusted proxies", "trusted_proxies", cfg.TrustedProxies)
 	}
 
 	// Live notifications: one LISTEN connection wakes the streams.
