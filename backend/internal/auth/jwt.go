@@ -17,8 +17,7 @@ const (
 	jwtIssuer   = "fincore"
 	jwtAudience = "fincore-api"
 	// AccessTokenTTL is how long an access token is valid. Short, because
-	// it is verified without a revocation list (auth_version handles
-	// logout-all and password changes immediately).
+	// a stolen one is usable until it expires or its session ends.
 	AccessTokenTTL = 15 * time.Minute
 	clockLeeway    = 30 * time.Second
 )
@@ -41,6 +40,16 @@ type AccessClaims struct {
 	// Ver must equal users.auth_version; bumping it revokes every
 	// outstanding access token for the user.
 	Ver int `json:"ver"`
+	// Sid is the session (refresh token family). Signing out ends the
+	// session, and with it every access token that carries its ID.
+	Sid string `json:"sid"`
+}
+
+// Access is what a verified access token says.
+type Access struct {
+	UserID    string
+	Ver       int
+	SessionID string
 }
 
 // NewSigner builds a signer from a base64-encoded 32-byte Ed25519 seed
@@ -79,7 +88,7 @@ func (s *Signer) WithClock(now func() time.Time) *Signer {
 func (s *Signer) KeyID() string { return s.kid }
 
 // Issue returns a signed access token for the user and its expiry.
-func (s *Signer) Issue(userID string, ver int) (string, time.Time, error) {
+func (s *Signer) Issue(userID string, ver int, sessionID string) (string, time.Time, error) {
 	now := s.now()
 	exp := now.Add(AccessTokenTTL)
 	jti := make([]byte, 16)
@@ -97,6 +106,7 @@ func (s *Signer) Issue(userID string, ver int) (string, time.Time, error) {
 			ID:        hex.EncodeToString(jti),
 		},
 		Ver: ver,
+		Sid: sessionID,
 	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
 	tok.Header["kid"] = s.kid
@@ -107,11 +117,11 @@ func (s *Signer) Issue(userID string, ver int) (string, time.Time, error) {
 var errBadAccessToken = errors.New("invalid access token")
 
 // Verify checks signature, algorithm, key ID, issuer, audience and time
-// claims, and returns the user ID and auth version. Any failure is
+// claims, and returns what the token says. Any failure is
 // errBadAccessToken (details are not shown to clients).
-func (s *Signer) Verify(token string) (userID string, ver int, err error) {
+func (s *Signer) Verify(token string) (Access, error) {
 	var claims AccessClaims
-	_, err = jwt.ParseWithClaims(token, &claims,
+	_, err := jwt.ParseWithClaims(token, &claims,
 		func(t *jwt.Token) (any, error) {
 			// Second layer behind WithValidMethods: only EdDSA, ever.
 			if _, ok := t.Method.(*jwt.SigningMethodEd25519); !ok {
@@ -132,10 +142,10 @@ func (s *Signer) Verify(token string) (userID string, ver int, err error) {
 		jwt.WithStrictDecoding(),
 	)
 	if err != nil {
-		return "", 0, fmt.Errorf("%w: %v", errBadAccessToken, err)
+		return Access{}, fmt.Errorf("%w: %v", errBadAccessToken, err)
 	}
-	if claims.Subject == "" || claims.Ver < 1 {
-		return "", 0, errBadAccessToken
+	if claims.Subject == "" || claims.Ver < 1 || claims.Sid == "" {
+		return Access{}, errBadAccessToken
 	}
-	return claims.Subject, claims.Ver, nil
+	return Access{UserID: claims.Subject, Ver: claims.Ver, SessionID: claims.Sid}, nil
 }

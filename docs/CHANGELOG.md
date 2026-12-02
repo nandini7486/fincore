@@ -3,6 +3,29 @@
 Newest first. Releases: [GitHub releases](https://github.com/nandini7486/fincore/releases).
 Check counts below are as of each phase; they are history, not current totals.
 
+- **Phase 11c: sign-in and sign-out gaps.** Each was reproduced by a test
+  before it was fixed (ADR 0007 amendment, ADR 0015).
+  - **Server:**
+    - Sign-out ends the session's access tokens at once: tokens carry `sid`,
+      checked on every request, in the AI service too.
+    - Sessions end 30 days after sign-in, however often they are refreshed.
+    - A lost refresh answer no longer ends every session (30 s retry window,
+      with theft still detected).
+    - Sign-out cannot be outrun by a concurrent refresh.
+    - Migration 15.
+  - **Dashboard:**
+    - A refresh or request in flight at sign-out cannot sign the tab back
+      in, or act as the next user.
+    - A duplicated tab asks to sign in instead of spending the original's
+      token.
+    - A network failure on reload offers a retry.
+    - A failed "sign out everywhere" says so.
+  - **Tests:**
+    - Go: 14 new tests.
+    - AI: 4 new tests.
+    - Frontend: 17 new tests, 68 in total.
+    - Playwright: 5 new browser tests, 10 in total.
+    - Mutations: 14 of 14 caught.
 - **Phase 11b: the dashboard.** React + TypeScript app, served by non-root
   nginx with a strict CSP. Phase 11 complete.
   - **Screens:** sign in, balances, send money, history, live notifications,

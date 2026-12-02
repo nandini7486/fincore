@@ -56,9 +56,9 @@ It is written in Go on PostgreSQL, with a read-only Python service for analytics
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | `GET` | `/healthz`, `/readyz` | — | Process alive; database reachable |
-| `POST` | `/api/v1/auth/login` | email + password | 15-minute access token and 30-day refresh token |
+| `POST` | `/api/v1/auth/login` | email + password | 15-minute access token and refresh token; the session lasts at most 30 days |
 | `POST` | `/api/v1/auth/refresh` | refresh token | Rotates both tokens; the old refresh token is spent |
-| `POST` | `/api/v1/auth/logout` | refresh token | Ends that session (always `204`) |
+| `POST` | `/api/v1/auth/logout` | refresh token | Ends that session and its access tokens at once (always `204`) |
 | `POST` | `/api/v1/auth/logout-all` | Bearer | Ends every session at once |
 | `POST` | `/api/v1/me/password` | Bearer | Change password; ends other sessions |
 | `GET` | `/api/v1/me` | Bearer | The authenticated user |

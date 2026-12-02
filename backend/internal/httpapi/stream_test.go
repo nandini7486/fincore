@@ -257,6 +257,20 @@ func TestStreamEndsWhenTheTokenIsRevoked(t *testing.T) {
 	}
 }
 
+// Signing out of one session ends that session's stream too, not 15
+// minutes later when its access token would have expired.
+func TestStreamEndsWhenItsSessionSignsOut(t *testing.T) {
+	s := newStreamEnv(t, nil)
+	_, tk := s.login(t, "alice@example.com", alicePassword)
+	_, events := s.open(t, tk.AccessToken, "")
+	quiet(t, events, 300*time.Millisecond)
+	s.logout(t, tk.RefreshToken)
+	ev := next(t, events, 2*time.Second)
+	if ev.event != "end" || !strings.Contains(ev.data, "reauthenticate") {
+		t.Fatalf("event %+v, want end/reauthenticate", ev)
+	}
+}
+
 func TestStreamLimitsAndValidation(t *testing.T) {
 	s := newStreamEnv(t, func(c *httpapi.StreamConfig) { c.PerUser = 2; c.Total = 3 })
 	for i := 0; i < 2; i++ {

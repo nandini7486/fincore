@@ -26,7 +26,9 @@ extension to the payment platform, not a dependency for moving money."
 3. **Tokens are verified with the public key only** (why
    [ADR 0007](0007-password-login-and-jwt.md) chose Ed25519). The service gets
    `JWT_PUBLIC_KEY`, can verify but never mint, and applies the Go rules
-   including `auth_version`, so a logout-all in Go revokes tokens here at once.
+   including `auth_version` and the live-session check (`sid`, through the
+   `ai_live_sessions` view, which shows no token hashes), so a sign-out or
+   logout-all in Go revokes tokens here at once.
    It does not accept API tokens.
 4. **Audit:** AI output must be audited *when shown to a user*. The AI role
    stays strictly read-only, so that record belongs to the component that

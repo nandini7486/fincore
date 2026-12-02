@@ -15,6 +15,8 @@ function fakeApi() {
     streamPush: null as ((s: string) => void) | null,
     refreshes: 0,
     listed: [] as unknown[], // what GET /notifications returns
+    logoutAll: null as Response | null, // scripted answer to POST /auth/logout-all
+    refreshAnswer: null as (() => Response | Promise<Response>) | null, // scripted answer to POST /auth/refresh
   };
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
   const http = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
@@ -28,6 +30,12 @@ function fakeApi() {
         : json(401, { error: { code: "INVALID_CREDENTIALS", message: "Email or password is incorrect." } });
     }
     if (path === "/api/v1/auth/logout") return new Response(null, { status: 204 });
+    if (path === "/api/v1/auth/logout-all") return state.logoutAll ?? new Response(null, { status: 204 });
+    if (path === "/api/v1/auth/refresh") {
+      state.refreshes++;
+      if (state.refreshAnswer) return state.refreshAnswer();
+      return json(200, { access_token: "a" + state.refreshes, refresh_token: "r" + state.refreshes });
+    }
     if (path === "/api/v1/me") return json(200, { user_id: "u1", name: "Alice", email: "alice@example.com", role: "USER" });
     if (path === "/api/v1/accounts") return json(200, { accounts: [{ account_id: ALICE_ACCT, currency: "INR", balance: state.balance, status: "ACTIVE" }] });
     if (path.startsWith("/api/v1/accounts/") && path.includes("/payments")) return json(200, { payments: [], next_cursor: null });
@@ -165,4 +173,80 @@ it("shows a notification once when both the list and the stream deliver it", asy
   api.state.streamPush?.(`id: c7\nevent: notification\ndata: ${JSON.stringify(n)}\n\n`);
   await new Promise((r) => setTimeout(r, 100));
   expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+});
+
+const noTabs = () => null;
+
+it("after a reload, a network failure offers a retry instead of the sign-in form", async () => {
+  const api = fakeApi();
+  const store = memoryStore();
+  store.m.set("fincore.refresh", "r0");
+  api.state.refreshAnswer = () => Promise.reject(new TypeError("Failed to fetch"));
+  const user = userEvent.setup();
+  render(<App session={new Session(api.http, store, noTabs)} />);
+  expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+  expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+  expect(store.m.get("fincore.refresh")).toBe("r0"); // still held: nothing was refused
+  api.state.refreshAnswer = null; // the network is back
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByTestId(`balance-${ALICE_ACCT}`)).toBeInTheDocument();
+});
+
+it("after a reload, a refused session asks to sign in and says why", async () => {
+  const api = fakeApi();
+  const store = memoryStore();
+  store.m.set("fincore.refresh", "r0");
+  api.state.refreshAnswer = () => api.json(401, { error: { code: "REFRESH_TOKEN_REUSED", message: "This refresh token was already used. The session has been ended; log in again." } });
+  render(<App session={new Session(api.http, store, noTabs)} />);
+  expect(await screen.findByText(/already used/)).toBeInTheDocument();
+  expect(screen.getByLabelText("Password")).toBeInTheDocument();
+  expect(store.m.has("fincore.refresh")).toBe(false);
+});
+
+it("'Sign out everywhere' that fails says so and stays signed in", async () => {
+  const api = fakeApi();
+  api.state.logoutAll = api.json(503, { error: { code: "UNAVAILABLE", message: "Service unavailable." } });
+  const user = userEvent.setup();
+  render(<App session={new Session(api.http, memoryStore(), noTabs)} />);
+  await signIn(user);
+  await screen.findByTestId(`balance-${ALICE_ACCT}`);
+  await user.click(screen.getByRole("button", { name: "Sign out everywhere" }));
+  expect(await screen.findByText(/Other devices are still signed in/)).toBeInTheDocument();
+  expect(screen.getByTestId(`balance-${ALICE_ACCT}`)).toBeInTheDocument();
+  api.state.logoutAll = null;
+  await user.click(screen.getByRole("button", { name: "Sign out everywhere" }));
+  expect(await screen.findByRole("button", { name: "Sign in" })).toBeInTheDocument();
+});
+
+it("sign-out stops the live stream", async () => {
+  const api = fakeApi();
+  const user = userEvent.setup();
+  render(<App session={new Session(api.http, memoryStore(), noTabs)} />);
+  await signIn(user);
+  await screen.findByTestId(`balance-${ALICE_ACCT}`);
+  await waitFor(() => expect(api.state.streamPush).not.toBeNull());
+  const streamCall = api.http.mock.calls.find(([u]) => String(u) === "/api/v1/notifications/stream");
+  const signal = streamCall?.[1]?.signal;
+  expect(signal?.aborted).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Sign out" }));
+  await screen.findByRole("button", { name: "Sign in" });
+  expect(signal?.aborted).toBe(true);
+});
+
+it("a duplicated tab asks to sign in instead of spending the original's token", async () => {
+  const name = "fincore.test." + Math.random();
+  const channels: BroadcastChannel[] = [];
+  const tabs = () => { const c = new BroadcastChannel(name); channels.push(c); return c; };
+  try {
+    const api = fakeApi();
+    const originalStore = memoryStore();
+    await new Session(api.http, originalStore, tabs).login("alice@example.com", "right password");
+    const copied = memoryStore(); // what "Duplicate tab" does to sessionStorage
+    for (const [k, v] of originalStore.m) copied.m.set(k, v);
+    render(<App session={new Session(api.http, copied, tabs)} />);
+    expect(await screen.findByText(/copy of another signed-in tab/)).toBeInTheDocument();
+    expect(api.state.refreshes).toBe(0);
+  } finally {
+    channels.forEach((c) => c.close());
+  }
 });

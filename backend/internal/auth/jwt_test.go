@@ -31,19 +31,19 @@ func testSigner(t *testing.T) (*Signer, *time.Time) {
 
 func TestIssueAndVerify(t *testing.T) {
 	s, _ := testSigner(t)
-	tok, exp, err := s.Issue("user-1", 3)
+	tok, exp, err := s.Issue("user-1", 3, "7d2c8f0e-0000-4000-8000-000000000001")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if exp.Sub(s.now()) != AccessTokenTTL {
 		t.Fatalf("expiry %v, want now + %v", exp, AccessTokenTTL)
 	}
-	uid, ver, err := s.Verify(tok)
-	if err != nil || uid != "user-1" || ver != 3 {
-		t.Fatalf("Verify = %q %d %v", uid, ver, err)
+	got, err := s.Verify(tok)
+	if err != nil || got != (Access{UserID: "user-1", Ver: 3, SessionID: "7d2c8f0e-0000-4000-8000-000000000001"}) {
+		t.Fatalf("Verify = %+v %v", got, err)
 	}
 	// Two tokens for the same user differ (unique jti).
-	tok2, _, _ := s.Issue("user-1", 3)
+	tok2, _, _ := s.Issue("user-1", 3, "7d2c8f0e-0000-4000-8000-000000000001")
 	if tok2 == tok {
 		t.Fatal("two tokens are identical")
 	}
@@ -51,13 +51,13 @@ func TestIssueAndVerify(t *testing.T) {
 
 func TestExpiryAndLeeway(t *testing.T) {
 	s, now := testSigner(t)
-	tok, _, _ := s.Issue("user-1", 1)
+	tok, _, _ := s.Issue("user-1", 1, "7d2c8f0e-0000-4000-8000-000000000001")
 	*now = now.Add(AccessTokenTTL + 29*time.Second) // inside the 30s leeway
-	if _, _, err := s.Verify(tok); err != nil {
+	if _, err := s.Verify(tok); err != nil {
 		t.Fatalf("within leeway: %v", err)
 	}
 	*now = now.Add(2 * time.Second) // 31s past expiry
-	if _, _, err := s.Verify(tok); err == nil {
+	if _, err := s.Verify(tok); err == nil {
 		t.Fatal("expired token accepted")
 	}
 }
@@ -65,9 +65,9 @@ func TestExpiryAndLeeway(t *testing.T) {
 func TestIssuedInTheFutureIsRejected(t *testing.T) {
 	s, now := testSigner(t)
 	*now = now.Add(time.Hour)
-	tok, _, _ := s.Issue("user-1", 1)
+	tok, _, _ := s.Issue("user-1", 1, "7d2c8f0e-0000-4000-8000-000000000001")
 	*now = now.Add(-time.Hour)
-	if _, _, err := s.Verify(tok); err == nil {
+	if _, err := s.Verify(tok); err == nil {
 		t.Fatal("a token issued an hour in the future was accepted")
 	}
 }
@@ -80,7 +80,7 @@ func seg(v any) string {
 
 func validClaims(now time.Time) map[string]any {
 	return map[string]any{
-		"iss": jwtIssuer, "sub": "user-1", "aud": []string{jwtAudience}, "ver": 1,
+		"iss": jwtIssuer, "sub": "user-1", "aud": []string{jwtAudience}, "ver": 1, "sid": "7d2c8f0e-0000-4000-8000-000000000001",
 		"iat": now.Unix(), "nbf": now.Unix(), "exp": now.Add(time.Minute).Unix(), "jti": "x",
 	}
 }
@@ -88,7 +88,7 @@ func validClaims(now time.Time) map[string]any {
 // The classic JWT attacks: each must be rejected.
 func TestHostileTokens(t *testing.T) {
 	s, now := testSigner(t)
-	good, _, _ := s.Issue("user-1", 1)
+	good, _, _ := s.Issue("user-1", 1, "7d2c8f0e-0000-4000-8000-000000000001")
 	parts := strings.Split(good, ".")
 
 	sign := func(header, claims map[string]any, key ed25519.PrivateKey) string {
@@ -130,6 +130,8 @@ func TestHostileTokens(t *testing.T) {
 		"no subject":            sign(hdr, with("sub", nil), s.priv),
 		"version zero":          sign(hdr, with("ver", 0), s.priv),
 		"version as string":     sign(hdr, with("ver", "1"), s.priv),
+		"no session":            sign(hdr, with("sid", nil), s.priv),
+		"empty session":         sign(hdr, with("sid", ""), s.priv),
 		"two segments":          parts[0] + "." + parts[1],
 		"four segments":         good + ".x",
 		"garbage":               "not.a.jwt",
@@ -138,8 +140,8 @@ func TestHostileTokens(t *testing.T) {
 		"huge":                  strings.Repeat("a", 100_000),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if uid, _, err := s.Verify(tok); err == nil {
-				t.Fatalf("hostile token accepted as %q", uid)
+			if got, err := s.Verify(tok); err == nil {
+				t.Fatalf("hostile token accepted as %+v", got)
 			}
 		})
 	}
@@ -157,13 +159,13 @@ func TestSignerKey(t *testing.T) {
 	if a.KeyID() != b.KeyID() || len(a.KeyID()) != 16 {
 		t.Fatalf("key id not stable: %s %s", a.KeyID(), b.KeyID())
 	}
-	tok, _, _ := a.Issue("u", 1)
-	if _, _, err := b.Verify(tok); err != nil {
+	tok, _, _ := a.Issue("u", 1, "7d2c8f0e-0000-4000-8000-000000000001")
+	if _, err := b.Verify(tok); err != nil {
 		t.Fatalf("same key, other instance: %v", err)
 	}
 	other, _ := GenerateSigningKey()
 	c, _ := NewSigner(other)
-	if _, _, err := c.Verify(tok); err == nil {
+	if _, err := c.Verify(tok); err == nil {
 		t.Fatal("a token verified under a different key")
 	}
 	_ = jwt.SigningMethodEdDSA
@@ -177,7 +179,7 @@ func TestPublicKey(t *testing.T) {
 	if err != nil || len(raw) != ed25519.PublicKeySize {
 		t.Fatalf("public key %q: %v", s.PublicKey(), err)
 	}
-	tok, _, _ := s.Issue("u", 1)
+	tok, _, _ := s.Issue("u", 1, "7d2c8f0e-0000-4000-8000-000000000001")
 	parts := strings.Split(tok, ".")
 	sig, _ := base64.RawURLEncoding.DecodeString(parts[2])
 	if !ed25519.Verify(ed25519.PublicKey(raw), []byte(parts[0]+"."+parts[1]), sig) {

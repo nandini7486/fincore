@@ -37,3 +37,5 @@ button.link { background: none; color: var(--brand); padding: 0; }
 .error { color: var(--bad); }
 .ok { color: var(--ok); }
 .hint { color: var(--muted); font-size: 0.85rem; }
+.notice { color: var(--muted); font-size: 0.9rem; margin: 0 0 12px; }
+.banner { margin: 0; padding: 8px 20px; background: var(--card); border-bottom: 1px solid var(--line); }
