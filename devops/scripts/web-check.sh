@@ -9,6 +9,7 @@
 #   - Playwright drives two real browsers: a payment from one appears live
 #     in the other, a refused payment shows its reason, sessions survive a
 #     reload and end with "sign out everywhere";
+#   - a webhook pointed at the stack's own services is refused on connect;
 #   - sign-in and sign-out edge cases in a real browser: a lost refresh
 #     answer, a duplicated tab, tokens dead at sign-out, an unreachable
 #     server on reload. None may look like token theft to the server.
@@ -105,6 +106,29 @@ done
 # The nginx user owns its config directory; only the read-only root stops a
 # compromised nginx from rewriting its own configuration.
 check "F4 web: cannot rewrite its own nginx configuration" '! docker exec "$(dc ps -q web)" sh -c "echo x > /etc/nginx/conf.d/pwned.conf" 2>/dev/null'
+
+echo "== webhooks: server-side request forgery inside the real network (ADR 0016)"
+# Registration refuses internal names. The check that matters is on connect,
+# after Docker's DNS has resolved the name: it is what stops a URL that
+# passed registration and later resolves inside (DNS rebinding). Simulate
+# that by re-pointing a registered endpoint at the stack's own services.
+req POST /api/v1/webhooks "$CAROL" '{"url":"https://postgres:5432/"}'
+check "registering an internal service name is refused" '[ "$CODE" = 400 ] && grep -q INVALID_WEBHOOK_URL <<<"$BODY"'
+req POST /api/v1/webhooks "$CAROL" '{"url":"https://merchant.example.com/hooks"}'
+HOOK=$(jq -r .webhook_id <<<"$BODY")
+check "carol registers a public webhook" '[ "$CODE" = 201 ]'
+hook_refused() {
+  [ "$(owner_sql "SELECT count(*) FROM webhook_deliveries d JOIN outbox_events e ON e.id = d.event_id
+    WHERE e.aggregate_id = '$1' AND d.status <> 'delivered' AND d.attempts >= 1 AND d.last_error LIKE '%not allowed%'")" = 1 ]
+}
+for target in http://api:8080/healthz http://worker:9091/metrics http://postgres:5432/ http://169.254.169.254/latest/meta-data/; do
+  owner_sql "UPDATE webhook_endpoints SET url = '$target' WHERE id = '$HOOK'" >/dev/null
+  # A top-up to carol (her credit webhook); alice's balance is left for Playwright.
+  req POST "/api/v1/accounts/$CAROL_ACCT/topups" "$ADMIN" '{"amount":"1.00","currency":"INR"}' "$(uuidgen)"
+  P=$(jq -r .payment_id <<<"$BODY")
+  check "a webhook re-pointed at $target is refused on connect, never sent" 'until_ok 12 "hook_refused $P"'
+done
+check "no webhook was ever delivered inside the network" '[ "$(owner_sql "SELECT count(*) FROM webhook_deliveries WHERE status = '"'"'delivered'"'"'")" = 0 ]'
 
 echo "== Playwright: two browsers on the real stack"
 E2E=$(cd "$ROOT/frontend" && WEB_URL="$WEB" ALICE_EMAIL=alice@web.test ALICE_PASSWORD="$ALICE_PW" ALICE_ACCT="$ALICE_ACCT" \

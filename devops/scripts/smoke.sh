@@ -32,10 +32,15 @@ export DATABASE_URL HTTP_ADDR="127.0.0.1:$PORT"
 # Metrics are covered by compose-check.sh; use free ports here so a busy
 # 9090/9091 on this machine cannot break the smoke test.
 export METRICS_ADDR="127.0.0.1:0"
+# The local webhook receiver below is on 127.0.0.1: allow it, and only it
+# (ADR 0016). Production leaves this empty.
+export WEBHOOK_DEV_HOSTS=127.0.0.1
+SINK_PID=""
 
 cleanup() {
   [ -n "$API_PID" ] && kill "$API_PID" 2>/dev/null && wait "$API_PID" 2>/dev/null || true
   [ -n "$WORKER_PID" ] && kill "$WORKER_PID" 2>/dev/null && wait "$WORKER_PID" 2>/dev/null || true
+  [ -n "$SINK_PID" ] && kill "$SINK_PID" 2>/dev/null && wait "$SINK_PID" 2>/dev/null || true
   psql "$FINCORE_ADMIN_DATABASE_URL" -qc "DROP DATABASE IF EXISTS $DB WITH (FORCE)" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
@@ -239,6 +244,59 @@ req GET /api/v1/me "$ACCESS4"; expect "fresh session works" 200 .auth_method acc
 req POST /api/v1/auth/login "" "$(login alice@smoke.test "$ALICE_PW")"; expect "old password no longer works" 401
 req POST /api/v1/auth/login "" "$(login alice@smoke.test "$NEW_PW")"; expect "new password works" 200 .token_type Bearer
 
+echo "== webhooks (ADR 0016)"
+# A merchant's receiver: records each request (signature, id, body).
+HOOK_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+cat >"$WORK/sink.py" <<'PY'
+import http.server, json, sys
+out = open(sys.argv[2], "a")
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        out.write(json.dumps({"sig": self.headers.get("FinCore-Signature"),
+                              "id": self.headers.get("FinCore-Webhook-Id"), "body": body.decode()}) + "\n")
+        out.flush()
+        self.send_response(200)
+        self.end_headers()
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PY
+: >"$WORK/hooks.jsonl"
+python3 -I "$WORK/sink.py" "$HOOK_PORT" "$WORK/hooks.jsonl" &
+SINK_PID=$!
+hook() { printf '{"url":"%s"}' "$1"; }
+req POST /api/v1/webhooks "$BOB" "$(hook https://10.0.0.5/hooks)"; expect "webhook to a private address refused" 400 .error.code INVALID_WEBHOOK_URL
+req POST /api/v1/webhooks "$BOB" "$(hook https://169.254.169.254/latest/meta-data/)"; expect "webhook to the metadata service refused" 400 .error.code INVALID_WEBHOOK_URL
+req POST /api/v1/webhooks "$BOB" "$(hook http://merchant.example.com/hooks)"; expect "plain http refused (not a dev host)" 400 .error.code INVALID_WEBHOOK_URL
+req POST /api/v1/webhooks "$BOB" "$(hook "http://127.0.0.1:$HOOK_PORT/hooks")"; expect "bob registers a webhook" 201
+HOOK_ID=$(jq -r .webhook_id <<<"$BODY"); HOOK_SECRET=$(jq -r .secret <<<"$BODY")
+req GET /api/v1/webhooks "$BOB"; expect "listed, without its secret" 200 '.webhooks[0].secret' null
+req DELETE "/api/v1/webhooks/$HOOK_ID" "$MALLORY"; expect "another user cannot remove it" 404 .error.code WEBHOOK_NOT_FOUND
+req POST /api/v1/payments "$ALICE" "$(pay "$A" "$B" 3.50)" "$(uuidgen)"; expect "payment to bob" 201
+P_HOOK=$(jq -r .payment_id <<<"$BODY")
+for _ in $(seq 1 50); do [ -s "$WORK/hooks.jsonl" ] && break; sleep 0.1; done
+if python3 - "$WORK/hooks.jsonl" "$HOOK_SECRET" "$P_HOOK" "$B" <<'PY'
+import hashlib, hmac, json, sys, time
+lines = open(sys.argv[1]).read().splitlines()
+assert len(lines) == 1, f"{len(lines)} requests"
+r = json.loads(lines[0])
+parts = dict(p.split("=", 1) for p in r["sig"].split(","))
+mac = hmac.new(sys.argv[2].encode(), f"{parts['t']}.{r['body']}".encode(), hashlib.sha256).hexdigest()
+assert hmac.compare_digest(mac, parts["v1"]), "signature"
+assert abs(time.time() - int(parts["t"])) < 300, "timestamp"
+m = json.loads(r["body"])
+assert m["id"] == r["id"] and m["type"] == "payment.succeeded", m
+d = m["data"]
+assert (d["payment_id"], d["direction"], d["account_id"], d["amount"]) == (sys.argv[3], "credit", sys.argv[4], "3.50"), d
+assert "balance" not in r["body"], "balance leaked"
+PY
+then pass "bob's receiver got the credit, signed with his secret, no balances"
+else fail "webhook delivery: $(cat "$WORK/hooks.jsonl")"; fi
+req DELETE "/api/v1/webhooks/$HOOK_ID" "$BOB"; expect "bob removes his webhook" 204
+req POST /api/v1/payments "$ALICE" "$(pay "$A" "$B" 1.25)" "$(uuidgen)"; expect "payment after removal" 201
+sleep 1.5
+if [ "$(wc -l <"$WORK/hooks.jsonl")" = 1 ]; then pass "a removed webhook receives nothing more"; else fail "removed webhook still received: $(cat "$WORK/hooks.jsonl")"; fi
+
 echo "== reconciliation"
 if "$WORK/fincorectl" reconcile >"$WORK/reconcile.txt"; then pass "fincorectl reconcile: books balance"; else fail "fincorectl reconcile: $(cat "$WORK/reconcile.txt")"; fi
 
@@ -247,5 +305,6 @@ echo "== hygiene"
 if [ -s "$WORK/api.log" ] && [ -s "$WORK/worker.log" ]; then pass "server and worker logs captured"; else fail "server or worker log missing or empty"; fi
 if grep -q 'fct_' "$WORK/api.log" "$WORK/worker.log"; then fail "a token appeared in a server log"; else pass "no tokens in server or worker logs"; fi
 if grep -qE 'fcr_|eyJ|'"$ALICE_PW|$NEW_PW" "$WORK/api.log" "$WORK/worker.log"; then fail "a refresh token, access token or password appeared in a server log"; else pass "no refresh tokens, access tokens or passwords in logs"; fi
+if grep -q 'whsec_' "$WORK/api.log" "$WORK/worker.log"; then fail "a webhook secret appeared in a server log"; else pass "no webhook secrets in logs"; fi
 
 finish smoke

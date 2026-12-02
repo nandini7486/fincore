@@ -250,3 +250,33 @@ func errorText(s string, n int) string {
 	}
 	return s[:n]
 }
+
+// Combine merges handler sets: for each event type, every handler
+// registered for it runs in order, in the same transaction, and the first
+// error fails (and retries) the event for all of them. Each handler must
+// therefore be idempotent on its own, as they all are (ADR 0004).
+func Combine(sets ...map[string]Handler) map[string]Handler {
+	byType := map[string][]Handler{}
+	var order []string
+	for _, set := range sets {
+		for typ, h := range set {
+			if byType[typ] == nil {
+				order = append(order, typ)
+			}
+			byType[typ] = append(byType[typ], h)
+		}
+	}
+	out := make(map[string]Handler, len(order))
+	for _, typ := range order {
+		hs := byType[typ]
+		out[typ] = func(ctx context.Context, tx pgx.Tx, e Event) error {
+			for _, h := range hs {
+				if err := h(ctx, tx, e); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	return out
+}

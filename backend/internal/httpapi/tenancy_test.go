@@ -79,9 +79,10 @@ func TestEveryRouteWithAnIDIsOwnerScoped(t *testing.T) {
 		t.Fatalf("setup payment = %d", bobToCarol.code)
 	}
 	_, aliceJWT := m.login(t, "alice@example.com", alicePassword)
+	bobHook := m.createWebhook(t, m.bobToken, "https://bob.example.com/hooks")
 	before := m.snap(t)
 
-	ids := map[string]string{"accountID": m.bobAcct, "paymentID": bobToCarol.payment.PaymentID}
+	ids := map[string]string{"accountID": m.bobAcct, "paymentID": bobToCarol.payment.PaymentID, "webhookID": bobHook.WebhookID}
 	checked := 0
 	for _, rt := range allRoutes(t, httpapi.NewRouter(httpapi.Deps{DB: m.db.App})) {
 		if !strings.Contains(rt.pattern, "{") {
@@ -117,6 +118,9 @@ func TestEveryRouteWithAnIDIsOwnerScoped(t *testing.T) {
 	if after := m.snap(t); after != before {
 		t.Fatalf("a cross-tenant request changed state: %+v -> %+v", before, after)
 	}
+	if n := m.count(t, `SELECT count(*) FROM webhook_endpoints WHERE disabled_at IS NULL`); n != 1 {
+		t.Fatalf("bob's webhook was removed by alice: %d active", n)
+	}
 }
 
 // reviewedRoutes is every route the API serves. A new route, or a new
@@ -141,6 +145,9 @@ var reviewedRoutes = []string{
 	"GET /api/v1/accounts/{accountID}/payments",
 	"GET /api/v1/notifications",
 	"GET /api/v1/notifications/stream",
+	"GET /api/v1/webhooks",
+	"POST /api/v1/webhooks",
+	"DELETE /api/v1/webhooks/{webhookID}",
 }
 
 func TestRouteListIsReviewed(t *testing.T) {

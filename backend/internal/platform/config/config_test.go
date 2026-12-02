@@ -100,3 +100,20 @@ func TestTrustedProxies(t *testing.T) {
 		t.Fatalf("unset: %v %v, want no trusted proxy", cfg.TrustedProxies, err)
 	}
 }
+
+func TestWebhookConfig(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://x")
+	cfg, err := Load()
+	if err != nil || cfg.WebhookSenders != 4 || cfg.WebhookDevHosts != "" {
+		t.Fatalf("defaults: %+v %v", cfg, err)
+	}
+	t.Setenv("WEBHOOK_SENDERS", "0")
+	if _, err := Load(); err == nil {
+		t.Fatal("WEBHOOK_SENDERS=0 accepted")
+	}
+	t.Setenv("WEBHOOK_SENDERS", "8")
+	t.Setenv("WEBHOOK_DEV_HOSTS", "webhook-sink")
+	if cfg, err = Load(); err != nil || cfg.WebhookSenders != 8 || cfg.WebhookDevHosts != "webhook-sink" {
+		t.Fatalf("set: %+v %v", cfg, err)
+	}
+}

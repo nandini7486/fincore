@@ -36,7 +36,7 @@ It is written in Go on PostgreSQL, with a read-only Python service for analytics
 | 9 | Read-only Python AI service; synthetic history; account profiles | ✅ |
 | 10 | Anomaly detection (Isolation Forest, reasons in words) | ✅ |
 | 11 | Live notifications (SSE); React dashboard ([ADR 0015](docs/decisions/0015-dashboard.md)) | ✅ |
-| 12 | Webhooks | Planned |
+| 12 | Webhooks: signed, retried for 24 h, SSRF-safe ([ADR 0016](docs/decisions/0016-webhooks.md)) | ✅ 12a |
 
 ## Problems this project tackles
 
@@ -72,6 +72,18 @@ It is written in Go on PostgreSQL, with a read-only Python service for analytics
 | `GET` | `/api/v1/accounts/{account_id}/payments?limit=&cursor=` | Bearer, owner | History, newest first |
 | `GET` | `/api/v1/notifications?limit=&cursor=` | Bearer | Your notifications, newest first |
 | `GET` | `/api/v1/notifications/stream` | Bearer | New notifications live, as Server-Sent Events ([ADR 0014](docs/decisions/0014-live-notifications-over-sse.md)) |
+| `POST` | `/api/v1/webhooks` | Bearer | Register a URL to be told when money moves; the signing secret is returned **once** ([ADR 0016](docs/decisions/0016-webhooks.md)) |
+| `GET` | `/api/v1/webhooks` | Bearer | Your webhooks (no secrets) |
+| `DELETE` | `/api/v1/webhooks/{webhook_id}` | Bearer, owner | Remove a webhook; its pending deliveries stop |
+
+**Receiving webhooks.** Each request carries `FinCore-Signature:
+t=<unix seconds>,v1=<hex>`. To check it, compute HMAC-SHA256 with your
+secret over `<t>.<raw body>`, compare in constant time, and reject a `t`
+more than 5 minutes old. Answer `2xx` within 10 seconds; anything else is
+retried with backoff for 24 hours. Delivery is at least once:
+de-duplicate on the body's `id`, which is also in `FinCore-Webhook-Id`.
+URLs must be `https` and public: private, loopback and metadata addresses
+are refused when registering and again when connecting.
 
 **Rules worth knowing:**
 - **Amounts** are decimal strings, greater than 0 with at most two decimals,

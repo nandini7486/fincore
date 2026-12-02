@@ -36,6 +36,14 @@ type Config struct {
 	// ReconcileInterval is how often the worker reconciles the books and
 	// exports the result as metrics (RECONCILE_INTERVAL; "off" disables).
 	ReconcileInterval time.Duration
+
+	// WebhookDevHosts (WEBHOOK_DEV_HOSTS, comma-separated host names) may
+	// receive webhooks over http on a private address: a local test
+	// receiver only (ADR 0016). Empty in production.
+	WebhookDevHosts string
+	// WebhookSenders is how many deliveries one worker sends at once
+	// (WEBHOOK_SENDERS, default 4).
+	WebhookSenders int
 }
 
 // RateLimitConfig holds the API's rate limits.
@@ -66,6 +74,8 @@ func Load() (Config, error) {
 		WorkerPollInterval: time.Second,
 		CleanupInterval:    time.Minute,
 		ReconcileInterval:  5 * time.Minute,
+		WebhookDevHosts:    os.Getenv("WEBHOOK_DEV_HOSTS"),
+		WebhookSenders:     4,
 
 		RateLimit: RateLimitConfig{
 			AuthFailuresPerMin: 10, AuthFailuresBurst: 20,
@@ -134,6 +144,7 @@ func Load() (Config, error) {
 		{"RATE_LIMIT_LOGIN_PER_ACCOUNT_BURST", &cfg.RateLimit.LoginBurst, 0},
 		{"RATE_LIMIT_LOGIN_PER_IP_BURST", &cfg.RateLimit.LoginIPBurst, 0},
 		{"RATE_LIMIT_MAX_KEYS", &cfg.RateLimit.MaxKeys, 1},
+		{"WEBHOOK_SENDERS", &cfg.WebhookSenders, 1},
 	} {
 		if v := os.Getenv(f.key); v != "" {
 			n, err := strconv.Atoi(v)

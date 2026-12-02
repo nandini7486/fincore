@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +26,7 @@ import (
 	"github.com/nandini7486/fincore/backend/internal/platform/db"
 	"github.com/nandini7486/fincore/backend/internal/testutil/testdb"
 	"github.com/nandini7486/fincore/backend/internal/users"
+	"github.com/nandini7486/fincore/backend/internal/webhooks"
 )
 
 var binary string
@@ -116,6 +118,23 @@ func TestWorkerBinary(t *testing.T) {
 		return a.ID
 	}
 	aliceAcct, bobAcct := acct(alice), acct(bob)
+
+	// Bob's webhook receiver (ADR 0016), reached as a dev host.
+	type hook struct{ sig, body string }
+	hooks := make(chan hook, 10)
+	rx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		hooks <- hook{r.Header.Get(webhooks.SignatureHeader), string(b)}
+	}))
+	defer rx.Close()
+	var endpoint webhooks.Endpoint
+	if err := db.WithTx(ctx, tdb.App, func(tx pgx.Tx) error {
+		var err error
+		endpoint, err = webhooks.Create(ctx, tx, bob, rx.URL+"/hooks")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	pay := func(fn func(context.Context, pgx.Tx, payments.Request) (payments.Payment, error), r payments.Request) {
 		if err := db.WithTx(ctx, tdb.App, func(tx pgx.Tx) error { _, err := fn(ctx, tx, r); return err }); err != nil {
 			t.Fatal(err)
@@ -142,7 +161,8 @@ func TestWorkerBinary(t *testing.T) {
 	logs := &syncBuffer{}
 	cmd := exec.Command(binary)
 	cmd.Env = append(os.Environ(), "DATABASE_URL="+tdb.DSN,
-		"WORKER_POLL_INTERVAL=100ms", "IDEMPOTENCY_CLEANUP_INTERVAL=200ms", "RECONCILE_INTERVAL=200ms", "METRICS_ADDR=127.0.0.1:0")
+		"WORKER_POLL_INTERVAL=100ms", "IDEMPOTENCY_CLEANUP_INTERVAL=200ms", "RECONCILE_INTERVAL=200ms", "METRICS_ADDR=127.0.0.1:0",
+		"WEBHOOK_DEV_HOSTS=127.0.0.1")
 	cmd.Stdout, cmd.Stderr = logs, logs
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -161,6 +181,15 @@ func TestWorkerBinary(t *testing.T) {
 	eventually(t, "transfer notification", 5*time.Second, func() bool {
 		return count(`SELECT count(*) FROM notifications WHERE user_id = $1 AND message = 'You received ₹25.00 from Alice.'`, bob) == 1
 	})
+	select {
+	case h := <-hooks:
+		if !webhooks.Verify(endpoint.Secret, h.sig, []byte(h.body), time.Now()) ||
+			!strings.Contains(h.body, `"direction":"credit"`) || !strings.Contains(h.body, `"amount":"25.00"`) {
+			t.Fatalf("webhook: %s (%s)", h.body, h.sig)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("bob's webhook was not delivered")
+	}
 	eventually(t, "expired key cleanup", 5*time.Second, func() bool {
 		return count(`SELECT count(*) FROM idempotency_records WHERE key = 'stale-key'`) == 0
 	})

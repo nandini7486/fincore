@@ -3,6 +3,28 @@
 Newest first. Releases: [GitHub releases](https://github.com/nandini7486/fincore/releases).
 Check counts below are as of each phase; they are history, not current totals.
 
+- **Phase 12a: webhooks** ([ADR 0016](decisions/0016-webhooks.md)).
+  - **API:** register, list and remove up to 5 endpoints. The secret is
+    shown once. Removal is audited and owner-scoped (`404` for others).
+  - **Worker:** fans out each money event, in the outbox transaction,
+    to the sender (debit) and the receiver (credit). Messages are built
+    per recipient and never include balances or names. Sending happens
+    outside any transaction under a 60 s lease; 4 senders by default.
+  - **Signing:** HMAC-SHA256 over `t.body` (replay-proof). The same `id`
+    and body on every retry.
+  - **Retries:** backoff from 30 s, capped at 1 h, for 24 h; then
+    `failed`.
+  - **SSRF:** `https` and public hosts only. The address is checked again
+    at connect time after DNS (rebinding), and covers loopback, private,
+    link-local/metadata, CGNAT, NAT64 and 6to4 ranges and IPv4-mapped
+    addresses. No redirects and no environment proxy.
+    `WEBHOOK_DEV_HOSTS` names local receivers exactly.
+  - **Database:** migration 16. `fincore_app` cannot change a URL, secret
+    or body, or delete rows; the AI role cannot read either table.
+  - **Bug found by a test before release:** the 5-endpoint limit let 12 of
+    12 racing requests through. Locking the user and counting in one
+    statement takes the count's snapshot before the lock wait. Fixed by
+    locking first.
 - **Phase 11d: VAPT.** A full assessment of the running stack
   ([report](security/vapt-2026-12.md)). Six findings were fixed; each has a
   check that failed on the code before the fix.
