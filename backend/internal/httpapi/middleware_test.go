@@ -81,3 +81,47 @@ func TestEveryResponseIsNotCacheableOrSniffable(t *testing.T) {
 		}
 	}
 }
+
+// VAPT finding 2: a JSON body must say it is JSON. A cross-site HTML form can
+// send text/plain or form-encoded bodies without a CORS preflight; refusing
+// them closes that door before any handler (login included) reads the body.
+func TestBodiesMustBeJSON(t *testing.T) {
+	h := NewRouter(Deps{}) // no signer: a request that gets through answers 503
+	send := func(contentType, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(body))
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	body := `{"email":"a@b.c","password":"pw"}`
+	for _, ct := range []string{"", "text/plain", "text/plain; charset=utf-8", "application/x-www-form-urlencoded",
+		"multipart/form-data; boundary=x", "application/jsonp", "application/json-patch+json", "json", ";;;"} {
+		if rec := send(ct, body); rec.Code != http.StatusUnsupportedMediaType || !strings.Contains(rec.Body.String(), "UNSUPPORTED_MEDIA_TYPE") {
+			t.Errorf("Content-Type %q = %d %s, want 415", ct, rec.Code, rec.Body)
+		}
+	}
+	for _, ct := range []string{"application/json", "application/json; charset=utf-8", "Application/JSON"} {
+		if rec := send(ct, body); rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("Content-Type %q = %d, want to reach the handler (503 here)", ct, rec.Code)
+		}
+	}
+	// A POST without a body (open an account, logout-all) needs no type.
+	if rec := send("", ""); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("a body-less POST = %d, want to reach the handler (503 here)", rec.Code)
+	}
+}
+
+// VAPT finding 6: API responses cannot be framed or run as a page.
+func TestAPIResponsesForbidFramingAndContent(t *testing.T) {
+	h := NewRouter(Deps{})
+	for _, path := range []string{"/healthz", "/api/v1/nope"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if got := rec.Header().Get("Content-Security-Policy"); got != "default-src 'none'; frame-ancestors 'none'" {
+			t.Errorf("%s: Content-Security-Policy %q", path, got)
+		}
+	}
+}

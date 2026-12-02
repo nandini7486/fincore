@@ -126,6 +126,10 @@ def create_app(
         requests_total.labels(method, label, str(response.status_code)).inc()
         duration.labels(method, label).observe(time.perf_counter() - start)
         response.headers["X-Request-ID"] = request.state.request_id
+        # Answers carry payment data: never cached, sniffed or framed (as the Go API).
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
         log.info(
             "http request",
             extra={

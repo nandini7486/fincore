@@ -76,6 +76,36 @@ req POST "/api/v1/accounts/$CAROL_ACCT/topups" "$ADMIN" '{"amount":"5.00","curre
 check "carol's stream receives the top-up through nginx within 3 s (not buffered)" 'until_ok 3 "grep -q \"₹5.00 was added to your account.\" \"$WORK/stream\""'
 kill "$STREAM" 2>/dev/null || true; wait "$STREAM" 2>/dev/null || true
 
+echo "== VAPT findings (Phase 11d), each fixed and checked here"
+H=$(curl -sI -H 'Host: evil.example' "$WEB/api")
+check "F1 /api does not redirect to a Host-header or internal-port URL" '! grep -qi "^location:" <<<"$H" && grep -q " 404" <<<"$H"'
+CT_CODE=$(curl -s -o "$WORK/ct" -w '%{http_code}' -H 'Content-Type: text/plain' \
+  -d '{"email":"alice@web.test","password":"plum river quiet orbit"}' "$WEB/api/v1/auth/login")
+check "F2 a text/plain body (cross-site form) is refused with 415" '[ "$CT_CODE" = 415 ] && grep -q UNSUPPORTED_MEDIA_TYPE "$WORK/ct"'
+BIG=$(curl -s -o "$WORK/big" -w '%{http_code} %{content_type}' -H 'Content-Type: application/json' --data-binary @<(head -c 40000 /dev/zero | tr '\0' a) "$WEB/api/v1/auth/login")
+check "F5 an oversized body gets the API's JSON error, not an nginx page ($BIG)" '[ "${BIG%% *}" = 413 ] && grep -q BODY_TOO_LARGE "$WORK/big"'
+# Half a request, then silence: time until nginx closes the socket.
+exec 3<>"/dev/tcp/127.0.0.1/$WEB_PORT"; printf 'GET / HTTP/1.1\r\nHost: x\r\n' >&3
+START=$SECONDS; timeout 40 cat <&3 >/dev/null 2>&1 || true; SLOW=$((SECONDS - START)); exec 3>&-
+check "F5 a slow-header client is cut off within 15 s (took $SLOW s)" '[ "$SLOW" -le 15 ]'
+for _ in $(seq 1 105); do (printf 'POST /api/v1/auth/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{'; sleep 8) | nc 127.0.0.1 "$WEB_PORT" >/dev/null 2>&1 & done
+sleep 2
+LC=$(curl -s -o "$WORK/lc" -w '%{http_code}' "$WEB/api/v1/me")
+check "F5 one address holding 100+ connections is refused (got $LC, JSON)" '[ "$LC" = 429 ] && grep -q RATE_LIMITED "$WORK/lc"'
+wait 2>/dev/null || true
+check "after the connection test, the address is served normally again" 'until_ok 15 "[ \"\$(curl -s -o /dev/null -w %{http_code} $WEB/)\" = 200 ]"'
+HDRS=$(curl -sI "$WEB/")
+check "F6 the page sets Permissions-Policy and Cross-Origin-Opener-Policy" 'grep -qi "^permissions-policy: camera=()" <<<"$HDRS" && grep -qi "^cross-origin-opener-policy: same-origin" <<<"$HDRS"'
+check "F6 API answers forbid framing and active content" 'grep -qi "^content-security-policy: default-src .none.; frame-ancestors .none." <<<"$(curl -sI "$WEB/api/v1/me")"'
+for svc in api worker web; do
+  CID=$(dc ps -q "$svc")
+  check "F4 $svc: read-only root, no capabilities, no-new-privileges" \
+    '[ "$(docker inspect -f "{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}" "$CID")" = "true [ALL] [no-new-privileges:true]" ]'
+done
+# The nginx user owns its config directory; only the read-only root stops a
+# compromised nginx from rewriting its own configuration.
+check "F4 web: cannot rewrite its own nginx configuration" '! docker exec "$(dc ps -q web)" sh -c "echo x > /etc/nginx/conf.d/pwned.conf" 2>/dev/null'
+
 echo "== Playwright: two browsers on the real stack"
 E2E=$(cd "$ROOT/frontend" && WEB_URL="$WEB" ALICE_EMAIL=alice@web.test ALICE_PASSWORD="$ALICE_PW" ALICE_ACCT="$ALICE_ACCT" \
   BOB_EMAIL=bob@web.test BOB_PASSWORD="$BOB_PW" BOB_ACCT="$BOB_ACCT" \

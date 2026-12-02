@@ -240,3 +240,44 @@ def test_metrics_use_route_templates(database: dict[str, str], keys: dict[str, A
         if s.name.endswith("_total")
     }
     assert series == {("GET", "/healthz", "200"), ("GET", "unmatched", "404"), ("OTHER", "/healthz", "405")}
+
+
+SECURE_HEADERS = {
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+}
+
+
+def test_every_response_is_not_cacheable_or_sniffable(
+    client: TestClient, seeded: dict[str, Any], mint: Any, owner: psycopg.Connection[Any]
+) -> None:
+    """VAPT finding 3: answers carry payment data; no browser or proxy may
+    store them, sniff them into something else, or frame them. Like the Go API."""
+    admin = make_user(owner, "ADMIN")
+    for path, token in [(URL, mint(admin)), (URL, None), ("/healthz", None), ("/nope", None)]:
+        r = get(client, path, token)
+        for name, value in SECURE_HEADERS.items():
+            assert r.headers.get(name) == value, (path, r.status_code, name, r.headers.get(name))
+
+
+def test_server_does_not_announce_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No "server: uvicorn" banner: the version helps only an attacker."""
+    import fincore_ai.__main__ as entry
+
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(entry.uvicorn, "run", lambda *a, **kw: seen.update(kw))
+    monkeypatch.setattr(entry, "start_http_server", lambda *a, **kw: None)
+    monkeypatch.setattr(entry, "make_pool", lambda *a, **kw: None)
+    monkeypatch.setattr(entry.Settings, "from_env", classmethod(lambda cls: FakeSettings()))
+    monkeypatch.setattr(entry, "Verifier", lambda key: None)
+    monkeypatch.setattr(entry, "create_app", lambda *a, **kw: object())
+    entry.main()
+    assert seen.get("server_header") is False
+
+
+class FakeSettings:
+    jwt_public_key = "unused"
+    metrics_port = 0
+    database_url = "unused"
+    max_window_days = 92

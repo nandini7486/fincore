@@ -7,7 +7,16 @@
 # Start order: postgres (healthy) -> migrate (runs once, must succeed) ->
 # api + worker. All published ports bind to 127.0.0.1 only.
 
+# Every FinCore container: read-only root filesystem, no Linux
+# capabilities, and no way to gain privileges (setuid binaries). Writable
+# scratch space, where a service needs it, is a tmpfs.
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
 x-fincore-image: &fincore-image
+  <<: *hardened
   image: fincore:${FINCORE_VERSION:-dev}
   build:
     context: ..
@@ -27,6 +36,9 @@ x-worker-db: &worker-db
 services:
   postgres:
     image: postgres:16-alpine
+    # Postgres starts as root to drop to its own user, so it keeps its
+    # capabilities; it still may not gain more.
+    security_opt: ["no-new-privileges:true"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-fincore}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fincore_local_dev}
@@ -140,6 +152,8 @@ services:
   # with the PUBLIC key only:
   #   JWT_PUBLIC_KEY=$(echo "$JWT_SIGNING_KEY" | docker compose ... run --rm -T fincorectl jwt-key public)
   ai:
+    <<: *hardened
+    tmpfs: ["/tmp"]
     image: fincore-ai:${FINCORE_VERSION:-dev}
     build:
       context: ../ai-service
@@ -159,6 +173,8 @@ services:
   # --- Dashboard (ADR 0015): opt in with --profile web ---
   #   docker compose -f devops/docker-compose.yml --profile web up -d --build --wait
   web:
+    <<: *hardened
+    tmpfs: ["/tmp"] # nginx's pid file and temporary files
     image: fincore-web:${FINCORE_VERSION:-dev}
     build:
       context: ../frontend

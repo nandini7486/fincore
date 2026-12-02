@@ -36,6 +36,11 @@ check "has only the PUBLIC key, never the signing key" 'grep -q "^JWT_PUBLIC_KEY
 req GET "$AI/healthz"; check "healthz 200" '[ "$CODE" = 200 ]'
 req GET "$AI/readyz"; check "readyz 200 (database reachable as the AI login)" '[ "$CODE" = 200 ]'
 req GET "$AI/docs"; check "no API docs or schema exposed" '[ "$CODE" = 404 ]'
+AH=$(curl -sI "$AI/healthz")
+check "VAPT F3: no server banner; answers are no-store, nosniff, not frameable" \
+  '! grep -qi "^server:" <<<"$AH" && grep -qi "^cache-control: no-store" <<<"$AH" && grep -qi "^x-content-type-options: nosniff" <<<"$AH" && grep -qi "^content-security-policy: default-src .none." <<<"$AH"'
+check "VAPT F4: read-only root, no capabilities, no-new-privileges" \
+  '[ "$(docker inspect -f "{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}" "$AI_ID")" = "true [ALL] [no-new-privileges:true]" ]'
 
 echo "== the AI database login is read-only"
 # Each -c runs in its own transaction, in one session (one -c with two

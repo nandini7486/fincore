@@ -58,6 +58,7 @@ func NewRouter(d Deps) http.Handler {
 	r.Get("/readyz", readyz(d.DB))
 
 	r.Route("/api/v1", func(r chi.Router) {
+		r.Use(requireJSON)
 		a := authDeps{db: d.DB, signer: d.Signer, failures: d.Limits.AuthFailures, account: d.Limits.LoginPerAccount, loginIP: d.Limits.LoginPerIP, metrics: d.Metrics}
 
 		// Public: obtaining and ending sessions. Failures share the per-IP

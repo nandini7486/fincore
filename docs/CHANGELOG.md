@@ -3,6 +3,18 @@
 Newest first. Releases: [GitHub releases](https://github.com/nandini7486/fincore/releases).
 Check counts below are as of each phase; they are history, not current totals.
 
+- **Phase 11d: VAPT.** A full assessment of the running stack
+  ([report](security/vapt-2026-12.md)). Six findings were fixed; each has a
+  check that failed on the code before the fix.
+  - **nginx:**
+    - no Host-header redirect
+    - slowloris cut-off at 10 s
+    - 100 connections per address
+    - JSON error pages
+    - `Permissions-Policy` and COOP
+  - **API:** JSON bodies only (`415` otherwise); a CSP on every answer.
+  - **AI service:** no-store, nosniff and a CSP; no `server` banner.
+  - **Containers:** read-only root, no capabilities, `no-new-privileges`.
 - **Phase 11c: sign-in and sign-out gaps.** Each was reproduced by a test
   before it was fixed (ADR 0007 amendment, ADR 0015).
   - **Server:**
