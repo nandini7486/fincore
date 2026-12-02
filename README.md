@@ -19,6 +19,7 @@ It is written in Go on PostgreSQL, with a read-only Python service for analytics
 |---|---|
 | [Decision records](docs/decisions/) | Why each design choice was made |
 | [Testing](docs/TESTING.md) | How to run, the gate, failure scenarios, findings, mutation checks |
+| [Security assessment](docs/security/vapt-2026-12.md) | VAPT of the running stack: scope, findings and fixes, deployment requirements |
 | [Performance](docs/performance/README.md) | Load-test method and results |
 | [Changelog](docs/CHANGELOG.md) | What each phase delivered and fixed |
 | [Archive](docs/archive/) | The original plan and Phase 1 schema design (historical) |

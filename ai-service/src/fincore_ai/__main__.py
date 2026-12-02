@@ -47,7 +47,14 @@ def main() -> None:
     start_http_server(settings.metrics_port, registry=registry)
     app = create_app(make_pool(settings.database_url), verifier, registry, settings.max_window_days)
     log.info("ai service starting", extra={"status": __version__})
-    uvicorn.run(app, host="0.0.0.0", port=8000, log_config=None, access_log=False)  # noqa: S104 (container)
+    uvicorn.run(  # no "server: uvicorn" banner
+        app,
+        host="0.0.0.0",  # noqa: S104 (container)
+        port=8000,
+        log_config=None,
+        access_log=False,
+        server_header=False,
+    )
 
 
 if __name__ == "__main__":
