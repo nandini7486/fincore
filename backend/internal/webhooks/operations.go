@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/nandini7486/fincore/backend/internal/outbox"
 	"github.com/nandini7486/fincore/backend/internal/platform/cursor"
 	"github.com/nandini7486/fincore/backend/internal/platform/db"
 )
@@ -154,6 +155,10 @@ func RotateSecret(ctx context.Context, tx pgx.Tx, userID, endpointID string) (En
 		WHERE id = $1
 		RETURNING url, created_at`, endpointID, e.Secret, interval(RotationOverlap)).Scan(&e.URL, &e.CreatedAt); err != nil {
 		return Endpoint{}, fmt.Errorf("rotate webhook secret: %w", err)
+	}
+	if err := outbox.Write(ctx, tx, outbox.WebhookSecretRotated, endpointID, outbox.SecurityEvent{
+		UserID: userID, WebhookID: endpointID, URL: e.URL, At: time.Now().UTC()}); err != nil {
+		return Endpoint{}, err
 	}
 	return e, nil
 }

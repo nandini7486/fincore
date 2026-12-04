@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/nandini7486/fincore/backend/internal/outbox"
 	"github.com/nandini7486/fincore/backend/internal/platform/db"
 )
 
@@ -186,6 +187,12 @@ func Refresh(ctx context.Context, p db.Pool, s *Signer, refresh string) (Tokens,
 			return nil
 		case used && !retry: // even after expiry: a late reuse is still theft
 			if err := RevokeAll(ctx, tx, userID); err != nil {
+				return err
+			}
+			// The user is emailed (ADR 0017): they may not be the one who
+			// noticed, and a thief holding the password could sign in again.
+			if err := outbox.Write(ctx, tx, outbox.SessionsEnded, userID, outbox.SecurityEvent{
+				UserID: userID, At: time.Now().UTC()}); err != nil {
 				return err
 			}
 			outcome = ErrRefreshTokenReused

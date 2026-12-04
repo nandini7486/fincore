@@ -257,6 +257,54 @@ func TestMigrations(t *testing.T) {
 		})
 	}
 
+	// Migration 18 (ADR 0017): a queued email cannot carry a line break into
+	// a header, a kind nobody sends, or a "sent" without a time; and each
+	// event queues one email of a kind.
+	emailRow := func(t *testing.T, tx pgx.Tx, f fixture, cols, vals string) error {
+		t.Helper()
+		var event string
+		if err := tx.QueryRow(ctx, `INSERT INTO outbox_events (event_type, aggregate_id, payload)
+			VALUES ('payment.succeeded', $1, '{}') RETURNING id`, f.payment).Scan(&event); err != nil {
+			t.Fatal(err)
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO email_messages (user_id, event_id, `+cols+`)
+			VALUES ($1, $2, `+vals+`)`, f.user, event)
+		return err
+	}
+	for name, c := range map[string]struct{ cols, vals string }{
+		"line break in the address": {"kind, to_address, subject, body", `'payment.sent', E'a@b.test\r\nBcc: x@evil.test', 's', 'b'`},
+		"tab in the address":        {"kind, to_address, subject, body", `'payment.sent', E'a@b.test\t', 's', 'b'`},
+		"line break in the subject": {"kind, to_address, subject, body", `'payment.sent', 'a@b.test', E'Paid\nBcc: x@evil.test', 'b'`},
+		"unknown kind":              {"kind, to_address, subject, body", `'marketing.offer', 'a@b.test', 's', 'b'`},
+		"sent without a time":       {"kind, to_address, subject, body, status", `'payment.sent', 'a@b.test', 's', 'b', 'sent'`},
+		"a time without sent":       {"kind, to_address, subject, body, sent_at", `'payment.sent', 'a@b.test', 's', 'b', now()`},
+		"negative attempts":         {"kind, to_address, subject, body, attempts", `'payment.sent', 'a@b.test', 's', 'b', -1`},
+	} {
+		t.Run("email_messages refuses "+name, func(t *testing.T) {
+			inTx(t, conn, func(tx pgx.Tx) {
+				wantSQLState(t, emailRow(t, tx, seed(t, tx), c.cols, c.vals), sqlstateCheckViolation)
+			})
+		})
+	}
+	t.Run("one email per event and kind", func(t *testing.T) {
+		inTx(t, conn, func(tx pgx.Tx) {
+			f := seed(t, tx)
+			var event string
+			if err := tx.QueryRow(ctx, `INSERT INTO outbox_events (event_type, aggregate_id, payload)
+				VALUES ('payment.succeeded', $1, '{}') RETURNING id`, f.payment).Scan(&event); err != nil {
+				t.Fatal(err)
+			}
+			q := `INSERT INTO email_messages (user_id, event_id, kind, to_address, subject, body) VALUES ($1, $2, $3, 'a@b.test', 's', 'b')`
+			for _, kind := range []string{"payment.sent", "payment.received"} {
+				if _, err := tx.Exec(ctx, q, f.user, event, kind); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := tx.Exec(ctx, q, f.user, event, "payment.sent")
+			wantSQLState(t, err, sqlstateUniqueViolation)
+		})
+	})
+
 	t.Run("no temporary tables for the application roles", func(t *testing.T) {
 		for _, role := range []string{"fincore_app", "fincore_ai"} {
 			inTx(t, conn, func(tx pgx.Tx) {
@@ -353,6 +401,14 @@ func TestMigrations(t *testing.T) {
 		`UPDATE webhook_deliveries SET endpoint_id = NULL`,
 		`DELETE FROM webhook_endpoints`,
 		`DELETE FROM webhook_deliveries`,
+		// Migration 18: a queued email is fixed; only its delivery state moves.
+		`UPDATE email_messages SET to_address = 'attacker@evil.test'`,
+		`UPDATE email_messages SET subject = 'x'`,
+		`UPDATE email_messages SET body = 'x'`,
+		`UPDATE email_messages SET user_id = NULL`,
+		`UPDATE email_messages SET kind = 'payment.sent'`,
+		`DELETE FROM email_messages`,
+		`UPDATE users SET name = 'x'`,
 	} {
 		t.Run("fincore_app denied: "+stmt, func(t *testing.T) {
 			inTx(t, conn, func(tx pgx.Tx) {
@@ -375,6 +431,11 @@ func TestMigrations(t *testing.T) {
 		`UPDATE webhook_endpoints SET previous_secret = secret, previous_secret_expires_at = now(), secret = 'whsec_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'`,
 		`UPDATE webhook_deliveries SET window_start = now()`,
 		`UPDATE webhook_deliveries SET status = 'pending', attempts = 1, next_attempt_at = now(), last_status_code = 500, last_error = 'x', delivered_at = NULL`,
+		// Migration 18.
+		`UPDATE users SET email_receipts = false`,
+		`UPDATE email_messages SET status = 'failed', attempts = 1, next_attempt_at = now(), last_error = 'x', sent_at = NULL`,
+		`INSERT INTO email_messages (user_id, event_id, kind, to_address, subject, body)
+			SELECT id, (SELECT id FROM outbox_events LIMIT 1), 'payment.sent', 'a@b.test', 's', 'b' FROM users WHERE false`,
 		`SELECT 1 FROM accounts FOR UPDATE`,
 		`SELECT 1 FROM users FOR UPDATE`,
 	} {

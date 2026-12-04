@@ -12,7 +12,9 @@
 //
 // Optional: WORKER_POLL_INTERVAL (default 1s), IDEMPOTENCY_CLEANUP_INTERVAL
 // (default 1m), RECONCILE_INTERVAL (default 5m, "off" disables), DB_MAX_CONNS, METRICS_ADDR (default :9091, "off" disables),
-// WEBHOOK_SENDERS (default 4), WEBHOOK_DEV_HOSTS (local test receivers only).
+// WEBHOOK_SENDERS (default 4), WEBHOOK_DEV_HOSTS (local test receivers only),
+// SMTP_ADDR, SMTP_FROM, SMTP_TLS, SMTP_USERNAME, SMTP_PASSWORD, EMAIL_SENDERS
+// (email, ADR 0017; off unless SMTP_ADDR is set).
 package main
 
 import (
@@ -28,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/nandini7486/fincore/backend/internal/auth"
+	"github.com/nandini7486/fincore/backend/internal/email"
 	"github.com/nandini7486/fincore/backend/internal/idempotency"
 	"github.com/nandini7486/fincore/backend/internal/notifications"
 	"github.com/nandini7486/fincore/backend/internal/outbox"
@@ -71,7 +74,8 @@ func run() error {
 	}
 	defer stopMetrics()
 
-	w := &outbox.Worker{DB: pool, Handlers: outbox.Combine(notifications.Handlers(), webhooks.Handlers()), Observe: om.Observe}
+	emailOn := cfg.SMTPAddr != ""
+	w := &outbox.Worker{DB: pool, Handlers: outbox.Combine(notifications.Handlers(), webhooks.Handlers(), email.Handlers(emailOn)), Observe: om.Observe}
 	dev := webhooks.ParseDevHosts(cfg.WebhookDevHosts)
 	if len(dev) > 0 {
 		slog.Warn("webhooks may reach these hosts on private addresses (development only)", "hosts", cfg.WebhookDevHosts)
@@ -82,6 +86,20 @@ func run() error {
 	rm := metrics.NewReconcile(reg)
 
 	var wg sync.WaitGroup
+	if emailOn {
+		if cfg.SMTPTLS == email.TLSNone {
+			slog.Warn("email is sent without TLS (development only)", "smtp_addr", cfg.SMTPAddr)
+		}
+		mailer := &email.Sender{DB: pool, From: cfg.SMTPFrom, Observe: metrics.NewEmail(reg, pool).Observe,
+			Transport: &email.SMTP{Addr: cfg.SMTPAddr, From: cfg.SMTPFrom, TLS: cfg.SMTPTLS, Username: cfg.SMTPUsername, Password: cfg.SMTPPassword}}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			mailer.Run(ctx, cfg.EmailSenders, cfg.WorkerPollInterval)
+		}()
+	} else {
+		slog.Info("email is off (SMTP_ADDR is not set)")
+	}
 	wg.Add(4)
 	go func() {
 		defer wg.Done()

@@ -273,3 +273,52 @@ fincore_webhook_deliveries_total{result="retry"} 0
 		t.Fatal(err)
 	}
 }
+
+func TestEmailMetrics(t *testing.T) {
+	tdb := testdb.New(t)
+	ctx := context.Background()
+	reg := prometheus.NewRegistry()
+	em := metrics.NewEmail(reg, tdb.App)
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := tdb.Owner.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO users (name, email, role, api_token_hash) VALUES ('E', 'e@example.com', 'USER', decode(repeat('ab', 32), 'hex'))`)
+	exec(`INSERT INTO outbox_events (event_type, aggregate_id, payload) VALUES ('topup.succeeded', gen_random_uuid(), '{}')`)
+	check := func(pending, overdue float64) {
+		t.Helper()
+		if p := value(t, reg, "fincore_email_pending_messages"); p != pending {
+			t.Errorf("pending = %v, want %v", p, pending)
+		}
+		if o := value(t, reg, "fincore_email_overdue_messages"); o != overdue {
+			t.Errorf("overdue = %v, want %v", o, overdue)
+		}
+		if e := value(t, reg, "fincore_email_backlog_scrape_error"); e != 0 {
+			t.Errorf("scrape error = %v", e)
+		}
+	}
+	check(0, 0)
+	exec(`INSERT INTO email_messages (user_id, event_id, kind, to_address, subject, body)
+		SELECT u.id, e.id, 'topup.received', 'e@example.com', 's', 'b' FROM users u, outbox_events e`)
+	check(1, 0) // due now: not overdue yet
+	exec(`UPDATE email_messages SET next_attempt_at = now() + interval '1 hour'`)
+	check(1, 0) // waiting for a retry: the mail server's problem
+	exec(`UPDATE email_messages SET next_attempt_at = now() - interval '3 minutes'`)
+	check(1, 1) // due 3 minutes ago and never picked up: senders stuck
+	exec(`UPDATE email_messages SET status = 'sent', sent_at = now()`)
+	check(0, 0)
+
+	em.Observe("sent", 50*time.Millisecond)
+	want := `
+# HELP fincore_email_messages_total Email sending attempts, by result: sent, retry (will be tried again) or failed (given up or refused).
+# TYPE fincore_email_messages_total counter
+fincore_email_messages_total{result="failed"} 0
+fincore_email_messages_total{result="retry"} 0
+fincore_email_messages_total{result="sent"} 1
+`
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(want), "fincore_email_messages_total"); err != nil {
+		t.Fatal(err)
+	}
+}

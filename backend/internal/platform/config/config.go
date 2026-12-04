@@ -4,6 +4,8 @@ package config
 import (
 	"fmt"
 	"math"
+	"net"
+	"net/mail"
 	"net/netip"
 	"os"
 	"strconv"
@@ -44,6 +46,17 @@ type Config struct {
 	// WebhookSenders is how many deliveries one worker sends at once
 	// (WEBHOOK_SENDERS, default 4).
 	WebhookSenders int
+
+	// Email (ADR 0017). SMTPAddr (SMTP_ADDR, host:port) empty turns email
+	// off. SMTPFrom (SMTP_FROM) is required with it.
+	SMTPAddr, SMTPFrom string
+	// SMTPTLS (SMTP_TLS): "starttls" (default, required) or "none" (Mailpit
+	// on a private network only).
+	SMTPTLS                    string
+	SMTPUsername, SMTPPassword string
+	// EmailSenders is how many messages one worker sends at once
+	// (EMAIL_SENDERS, default 2).
+	EmailSenders int
 }
 
 // RateLimitConfig holds the API's rate limits.
@@ -76,6 +89,12 @@ func Load() (Config, error) {
 		ReconcileInterval:  5 * time.Minute,
 		WebhookDevHosts:    os.Getenv("WEBHOOK_DEV_HOSTS"),
 		WebhookSenders:     4,
+		SMTPAddr:           strings.TrimSpace(os.Getenv("SMTP_ADDR")),
+		SMTPFrom:           strings.TrimSpace(os.Getenv("SMTP_FROM")),
+		SMTPTLS:            getenv("SMTP_TLS", "starttls"),
+		SMTPUsername:       os.Getenv("SMTP_USERNAME"),
+		SMTPPassword:       os.Getenv("SMTP_PASSWORD"),
+		EmailSenders:       2,
 
 		RateLimit: RateLimitConfig{
 			AuthFailuresPerMin: 10, AuthFailuresBurst: 20,
@@ -145,6 +164,7 @@ func Load() (Config, error) {
 		{"RATE_LIMIT_LOGIN_PER_IP_BURST", &cfg.RateLimit.LoginIPBurst, 0},
 		{"RATE_LIMIT_MAX_KEYS", &cfg.RateLimit.MaxKeys, 1},
 		{"WEBHOOK_SENDERS", &cfg.WebhookSenders, 1},
+		{"EMAIL_SENDERS", &cfg.EmailSenders, 1},
 	} {
 		if v := os.Getenv(f.key); v != "" {
 			n, err := strconv.Atoi(v)
@@ -152,6 +172,18 @@ func Load() (Config, error) {
 				return Config{}, fmt.Errorf("%s must be a whole number >= %d, got %q", f.key, f.min, v)
 			}
 			*f.dst = n
+		}
+	}
+	if cfg.SMTPAddr != "" {
+		if _, port, err := net.SplitHostPort(cfg.SMTPAddr); err != nil || port == "" {
+			return Config{}, fmt.Errorf("SMTP_ADDR must be host:port such as mailpit:1025, got %q", cfg.SMTPAddr)
+		}
+		if a, err := mail.ParseAddress(cfg.SMTPFrom); err != nil || a.Name != "" || a.Address != cfg.SMTPFrom ||
+			strings.ContainsFunc(cfg.SMTPFrom, func(r rune) bool { return r < '!' || r > '~' }) {
+			return Config{}, fmt.Errorf("SMTP_FROM must be a plain address such as receipts@fincore.example, got %q", cfg.SMTPFrom)
+		}
+		if cfg.SMTPTLS != "starttls" && cfg.SMTPTLS != "none" {
+			return Config{}, fmt.Errorf("SMTP_TLS must be starttls or none, got %q", cfg.SMTPTLS)
 		}
 	}
 	for _, c := range strings.Split(os.Getenv("TRUSTED_PROXIES"), ",") {

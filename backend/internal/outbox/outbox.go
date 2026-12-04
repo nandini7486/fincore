@@ -47,7 +47,26 @@ type SucceededEvent struct {
 const (
 	PaymentSucceeded = "payment.succeeded"
 	TopUpSucceeded   = "topup.succeeded"
+
+	// Security events (ADR 0017): the user is emailed about each.
+	SessionsEnded        = "security.sessions_ended" // a reused refresh token ended every session
+	PasswordChanged      = "security.password_changed"
+	WebhookCreated       = "webhook.created"
+	WebhookSecretRotated = "webhook.secret_rotated"
 )
+
+// SecurityEvent is the payload of the security events. WebhookID and URL are
+// set for the webhook events.
+type SecurityEvent struct {
+	UserID    string    `json:"user_id"`
+	WebhookID string    `json:"webhook_id,omitempty"`
+	URL       string    `json:"url,omitempty"`
+	At        time.Time `json:"at"`
+}
+
+// Ignore is a handler that does nothing: for event types a deployment has
+// chosen not to act on (email turned off), so they are not retried forever.
+func Ignore(context.Context, pgx.Tx, Event) error { return nil }
 
 // Event is one row of outbox_events as seen by a handler.
 type Event struct {

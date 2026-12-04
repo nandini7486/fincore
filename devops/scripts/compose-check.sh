@@ -15,16 +15,29 @@ set -euo pipefail
 export COMPOSE_PROJECT_NAME=fincore-check
 export POSTGRES_PORT=${CHECK_POSTGRES_PORT:-55499} API_PORT=${CHECK_API_PORT:-18280}
 export API_METRICS_PORT=${CHECK_API_METRICS_PORT:-19290} WORKER_METRICS_PORT=${CHECK_WORKER_METRICS_PORT:-19291}
+export MAILPIT_PORT=${CHECK_MAILPIT_PORT:-18225}
+MAILPIT="http://127.0.0.1:$MAILPIT_PORT"
 export FINCORE_VERSION=${FINCORE_VERSION:-compose-check}
 BASE="http://127.0.0.1:$API_PORT"
 LOG_SERVICES="api worker migrate"
 compose_setup
 
+# Mailpit (ADR 0017): mail_count QUERY -> how many messages match a search;
+# mail_text QUERY -> the newest match's plain-text body.
+mail_search() { curl -s -G "$MAILPIT/api/v1/search" --data-urlencode "query=$1"; }
+mail_count() { mail_search "$1" | jq -r '.messages_count // 0'; }
+mail_id() { mail_search "$1" | jq -r '.messages[0].ID // empty'; }
+mail_text() { local id; id=$(mail_id "$1"); [ -n "$id" ] && curl -s "$MAILPIT/api/v1/message/$id" | jq -r .Text; }
+wait_mail() { local end=$((SECONDS + 20)); while [ $SECONDS -lt $end ]; do [ "$(mail_count "$1")" -ge "${2:-1}" ] && return 0; sleep 1; done; return 1; }
+# every recipient (To, Cc, Bcc) of every message
+mail_rcpts() { curl -s "$MAILPIT/api/v1/messages?limit=1000" | jq -r '.messages[] | ((.To // []) + (.Cc // []) + (.Bcc // []))[] | .Address'; }
+emails_sent() { metric "$WORKER_METRICS_PORT" 'fincore_email_messages_total{result="sent"}'; }
+
 # metric PORT SERIES -> the value of that exact series (comment lines skipped)
 metric() { curl -s "http://127.0.0.1:$1/metrics" | grep -v '^#' | grep -F -- "$2 " | awk '{print $NF}' | head -1 || true; }
 
 echo "== build and start ($FINCORE_VERSION)"
-compose_start 120 postgres api worker
+compose_start 120 postgres api worker mailpit
 
 echo "== containers"
 check "migrate ran once and exited 0" '[ "$(docker inspect -f "{{.State.ExitCode}}" "$(dc ps -aq migrate)")" = 0 ]'
@@ -148,6 +161,39 @@ for _ in $(seq 1 75); do
 done
 check "worker recovered and delivered the new notification" '[ "$(jq ".notifications | length" <<<"$BODY")" = 2 ]'
 check "books still balance after the outage" 'dc run --rm -T fincorectl reconcile >/dev/null 2>&1'
+
+echo "== email (Mailpit, ADR 0017)"
+check "worker sends email (not 'email is off')" '! dc logs --no-color worker 2>&1 | grep -q "email is off"'
+check "alice's receipt for the payment arrives" 'wait_mail "to:alice@compose.test subject:\"Payment sent\""'
+check "bob's receipt arrives" 'wait_mail "to:bob@compose.test subject:\"Payment received\""'
+BOBMAIL=$(mail_text 'to:bob@compose.test subject:"Payment received"')
+check "bob's receipt: amount and sender, no balance" 'grep -q "You received ₹120.00 from Alice." <<<"$BOBMAIL" && ! grep -q "380.00" <<<"$BOBMAIL"'
+BOBID=$(mail_id 'to:bob@compose.test subject:"Payment received"')
+HDRS=$(curl -s "$MAILPIT/api/v1/message/$BOBID/headers")
+check "from FinCore <receipts@fincore.test>, auto-generated, one recipient" '[ "$(jq -r ".From[0]" <<<"$HDRS")" = "FinCore <receipts@fincore.test>" ] && [ "$(jq -r ".[\"Auto-Submitted\"][0]" <<<"$HDRS")" = auto-generated ] && [ "$(jq -r ".To | length" <<<"$HDRS")" = 1 ]'
+check "alice's top-up receipt arrives" 'wait_mail "to:alice@compose.test subject:\"Money added\""'
+# A name with a line break, through fincorectl, the API, the worker and SMTP.
+MALLORY=$(api_token $'Mallory\r\nBcc: victim@compose.test' mallory@compose.test USER)
+req POST /api/v1/accounts "$MALLORY"; M=$(jq -r .account_id <<<"$BODY")
+req POST "/api/v1/accounts/$M/topups" "$ADMIN" '{"amount":"5.00","currency":"INR"}' "$(uuidgen)"
+req POST /api/v1/payments "$MALLORY" "$(printf '{"sender_account_id":"%s","receiver_account_id":"%s","amount":"1.00","currency":"INR"}' "$M" "$B")" "$(uuidgen)"
+check "a payment from a user named with a line break goes through" '[ "$CODE" = 201 ]'
+check "bob's receipt shows the name on one line" 'wait_mail "to:bob@compose.test subject:\"₹1.00\"" && grep -q "You received ₹1.00 from Mallory Bcc: victim@compose.test." <<<"$(mail_text "to:bob@compose.test subject:\"₹1.00\"")"'
+RCPTS=$(mail_rcpts)
+check "nothing was sent to the address in the name ($(wc -l <<<"$RCPTS") recipients checked)" 'grep -q "^bob@compose.test$" <<<"$RCPTS" && ! grep -qi victim <<<"$RCPTS"'
+# A security email, and receipts turned off.
+req POST /api/v1/webhooks "$BOB" '{"url":"https://shop.example.com/fincore"}'
+check "bob is emailed when a webhook is added" '[ "$CODE" = 201 ] && wait_mail "to:bob@compose.test subject:\"a webhook was added\""'
+req PUT /api/v1/me/preferences "$BOB" '{"email_receipts":false}'
+check "bob turns receipts off" '[ "$CODE" = 200 ] && [ "$(jq -r .email_receipts <<<"$BODY")" = false ]'
+req POST /api/v1/payments "$ALICE" "$(printf '{"sender_account_id":"%s","receiver_account_id":"%s","amount":"2.00","currency":"INR"}' "$A" "$B")" "$(uuidgen)"
+check "alice still gets her receipt" 'wait_mail "to:alice@compose.test subject:\"₹2.00\""'
+sleep 2
+check "bob gets none" '[ "$(mail_count "to:bob@compose.test subject:\"₹2.00\"")" = 0 ]'
+check "the inbox refuses other Host headers (DNS rebinding)" '[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: evil.test" "$MAILPIT/api/v1/messages")" = 403 ]'
+check "the inbox is published on 127.0.0.1 only" '[ "$(docker port "$(dc ps -q mailpit)" 8025/tcp)" = "127.0.0.1:$MAILPIT_PORT" ]'
+check "worker counted the emails it sent" 'until_ok 10 "[ \"\$(emails_sent)\" -ge 7 ]"'
+check "no email is overdue" '[ "$(metric "$WORKER_METRICS_PORT" "fincore_email_overdue_messages")" = 0 ]'
 
 LOGS=$(dc logs --no-color api worker 2>&1)
 # Empty or unreadable logs would make the token check pass vacuously.

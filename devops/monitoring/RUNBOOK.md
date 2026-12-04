@@ -153,6 +153,33 @@ and in-app notifications are unaffected; merchants are not being told.
   give up. Their delivery log shows them the errors, and they can resend
   once their receiver is fixed.
 
+## FinCoreEmailsStuck
+**Warning.** Emails (receipts and security alerts) are due and nobody is
+sending them. Payments, notifications and webhooks are unaffected.
+
+- Is the worker up (FinCoreWorkerDown)? The email senders run inside it,
+  and only when `SMTP_ADDR` is set (the log says `email is off` otherwise).
+- `SELECT kind, count(*), min(next_attempt_at) FROM email_messages WHERE status = 'pending' AND next_attempt_at < now() - interval '2 minutes' GROUP BY 1;`
+- Worker logs: `email sender failed` means the claim query fails (database,
+  or a permissions change for `fincore_app` on `email_messages`).
+- A mail server that accepts connections and then stalls holds a sender for
+  30 seconds per message; raise `EMAIL_SENDERS` while fixing it.
+
+## FinCoreEmailErrorsHigh
+**Warning.** More than half of all email attempts have failed for 30 minutes.
+Every email goes through our SMTP relay, so this is ours to fix.
+
+- `SELECT last_error, count(*) FROM email_messages WHERE last_error IS NOT NULL AND created_at > now() - interval '1 hour' GROUP BY 1 ORDER BY 2 DESC LIMIT 10;`
+- `the SMTP server does not offer STARTTLS`: the relay (or something in
+  front of it) stopped offering TLS. Do not switch to `SMTP_TLS=none`
+  outside a private network: fix the relay.
+- `5xx` replies such as `535 authentication failed`: credentials changed;
+  update `SMTP_USERNAME`/`SMTP_PASSWORD`. Refused messages fail at once and
+  are not retried.
+- Connection errors: the relay is down or unreachable from the worker.
+  Temporary failures retry for 24 hours, so nothing is lost if it returns
+  in time.
+
 ## FinCoreCredentialAttack
 **Warning.** Rate limits have been refusing more than 0.2 credential
 attempts per second for 10 minutes: bad tokens per IP, or password attempts

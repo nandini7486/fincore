@@ -226,6 +226,10 @@ func TestRefreshReuseEndsEverySession(t *testing.T) {
 	if n := m.count(t, `SELECT count(*) FROM audit_log WHERE action = 'auth.refresh_reuse'`); n != 1 {
 		t.Fatalf("reuse audited %d times, want 1", n)
 	}
+	// The user is emailed (ADR 0017): one event, in the revoking transaction.
+	if n := m.count(t, `SELECT count(*) FROM outbox_events WHERE event_type = 'security.sessions_ended' AND payload->>'user_id' = $1`, m.userID(t, "alice@example.com")); n != 1 {
+		t.Fatalf("%d sessions_ended events, want 1", n)
+	}
 	// The user can log in again.
 	if rec, _ := m.login(t, "alice@example.com", alicePassword); rec.Code != http.StatusOK {
 		t.Fatalf("login after reuse = %d", rec.Code)

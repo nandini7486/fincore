@@ -37,6 +37,7 @@ It is written in Go on PostgreSQL, with a read-only Python service for analytics
 | 10 | Anomaly detection (Isolation Forest, reasons in words) | ✅ |
 | 11 | Live notifications (SSE); React dashboard ([ADR 0015](docs/decisions/0015-dashboard.md)) | ✅ |
 | 12 | Webhooks: signed, retried for 24 h, SSRF-safe; delivery log, resend, secret rotation, alerts and a dashboard panel ([ADR 0016](docs/decisions/0016-webhooks.md)) | ✅ |
+| 13a | Email receipts and security emails over SMTP, to Mailpit locally; injection-safe ([ADR 0017](docs/decisions/0017-email.md)) | ✅ |
 
 ## Problems this project tackles
 
@@ -78,6 +79,8 @@ It is written in Go on PostgreSQL, with a read-only Python service for analytics
 | `GET` | `/api/v1/webhooks/{webhook_id}/deliveries?limit=&cursor=` | Bearer, owner | Delivery log, newest first: status, attempts, last HTTP status and error, next attempt |
 | `POST` | `/api/v1/webhooks/{webhook_id}/deliveries/{delivery_id}/retry` | Bearer, owner | Resend a `failed` delivery (same `id` and body, a fresh 24 h window); `409` if it has not failed or the webhook was removed |
 | `POST` | `/api/v1/webhooks/{webhook_id}/rotate-secret` | Bearer, owner | New signing secret, returned **once**; the old one keeps signing for 24 h |
+| `GET` | `/api/v1/me/preferences` | Bearer | Your settings: `{"email_receipts": true}` |
+| `PUT` | `/api/v1/me/preferences` | Bearer | Turn payment receipts by email on or off. Security emails are always sent ([ADR 0017](docs/decisions/0017-email.md)) |
 
 **Receiving webhooks.** Each request carries `FinCore-Signature:
 t=<unix seconds>,v1=<hex>`. To check it, compute HMAC-SHA256 with your
@@ -154,7 +157,7 @@ A separate FastAPI service ([ai-service/README.md](ai-service/README.md)):
 ## Run with Docker
 
 ```sh
-docker compose -f devops/docker-compose.yml up -d --build --wait   # postgres -> migrate -> api + worker
+docker compose -f devops/docker-compose.yml up -d --build --wait   # postgres -> migrate -> api + worker, mailpit
 docker compose -f devops/docker-compose.yml run --rm fincorectl user create -name Alice -email alice@example.com
 curl http://localhost:8080/readyz
 ```
@@ -162,9 +165,11 @@ curl http://localhost:8080/readyz
 Add:
 - `--profile web` for the dashboard (http://127.0.0.1:8081; set a password with `fincorectl user set-password`)
 - `--profile monitoring` for Prometheus, Alertmanager and Grafana (http://127.0.0.1:3000)
-- `--profile ai` for the AI service See
-[devops/README.md](devops/README.md) for the image, start order, privileges
-and metrics.
+- `--profile ai` for the AI service
+
+Every email the worker sends is in Mailpit at http://127.0.0.1:8025; none
+leaves the machine. See [devops/README.md](devops/README.md) for the image,
+start order, privileges and metrics.
 
 ## Run locally (Go on the host)
 

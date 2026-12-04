@@ -175,6 +175,10 @@ func TestChangePassword(t *testing.T) {
 	if r := m.changePassword(t, m.aliceToken, "a fresh river of plums", "another quiet orbit"); r.Code != http.StatusOK {
 		t.Fatalf("change with API token = %d %s", r.Code, r.Body)
 	}
+	// Each change emails the user (ADR 0017).
+	if n := m.count(t, `SELECT count(*) FROM outbox_events WHERE event_type = 'security.password_changed' AND payload->>'user_id' = $1`, m.userID(t, "alice@example.com")); n != 2 {
+		t.Fatalf("%d password_changed events, want 2", n)
+	}
 }
 
 func TestChangePasswordRejects(t *testing.T) {
@@ -218,6 +222,10 @@ func TestChangePasswordRejects(t *testing.T) {
 	wantError(t, m.changePassword(t, m.bobToken, "anything at all here", "a fresh river of plums"), http.StatusConflict, "PASSWORD_NOT_SET")
 	if r := m.changePassword(t, "", alicePassword, "a fresh river of plums"); r.Code != http.StatusUnauthorized {
 		t.Fatalf("no token = %d", r.Code)
+	}
+	// Nothing changed, so nobody is emailed.
+	if n := m.count(t, `SELECT count(*) FROM outbox_events WHERE event_type = 'security.password_changed'`); n != 0 {
+		t.Fatalf("%d password_changed events after refused changes", n)
 	}
 }
 
@@ -275,6 +283,10 @@ func TestConcurrentPasswordChanges(t *testing.T) {
 	}
 	if works != 1 {
 		t.Fatalf("%d of the two new passwords work, want exactly 1", works)
+	}
+	// The loser rolled back, its email with it.
+	if n := m.count(t, `SELECT count(*) FROM outbox_events WHERE event_type = 'security.password_changed'`); n != 1 {
+		t.Fatalf("%d password_changed events, want 1", n)
 	}
 }
 

@@ -104,6 +104,15 @@ ts("Attempts", [("sum by (result) (rate(fincore_webhook_deliveries_total[1m]))",
 ts("Attempt duration p95", [("histogram_quantile(0.95, sum by (le) (rate(fincore_webhook_attempt_duration_seconds_bucket[5m])))", "p95")],
    "s", w=8, x=16, desc="Includes the receiver's answer; capped by the 10 s timeout.")
 
+row("Email")
+ts("Messages", [("fincore_email_pending_messages", "pending (incl. waiting to retry)"),
+                ("fincore_email_overdue_messages", "overdue (senders stuck)")], w=8,
+   desc="Overdue > 0 for 10 min: FinCoreEmailsStuck. Receipts and security emails (ADR 0017).")
+ts("Attempts", [("sum by (result) (rate(fincore_email_messages_total[1m]))", "{{result}}")], "ops", w=8, x=8,
+   desc="Most attempts failing for 30 min: FinCoreEmailErrorsHigh. The relay is ours, so failures are too.")
+ts("SMTP conversation p95", [("histogram_quantile(0.95, sum by (le) (rate(fincore_email_attempt_duration_seconds_bucket[5m])))", "p95")],
+   "s", w=8, x=16, desc="One message, connect to QUIT; capped by the 30 s deadline.")
+
 row("Security")
 ts("Requests refused by rate limits", [("sum by (limit) (rate(fincore_rate_limited_total[1m]))", "{{limit}}")], "reqps", w=12,
    desc="auth_failure (bad tokens per IP), login_account (password attempts per account), login_ip (password attempts per IP, before hashing), user, money_write. ADR 0006/0008.")

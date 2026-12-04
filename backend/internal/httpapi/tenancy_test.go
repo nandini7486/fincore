@@ -143,6 +143,8 @@ var reviewedRoutes = []string{
 	"GET /api/v1/me",
 	"POST /api/v1/auth/logout-all",
 	"POST /api/v1/me/password",
+	"GET /api/v1/me/preferences",
+	"PUT /api/v1/me/preferences",
 	"GET /api/v1/accounts",
 	"POST /api/v1/accounts",
 	"GET /api/v1/accounts/{accountID}",

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/nandini7486/fincore/backend/internal/outbox"
 	"github.com/nandini7486/fincore/backend/internal/platform/db"
 )
 
@@ -53,6 +54,11 @@ func Create(ctx context.Context, tx pgx.Tx, userID, url string) (Endpoint, error
 		INSERT INTO webhook_endpoints (user_id, url, secret) VALUES ($1, $2, $3)
 		RETURNING id, created_at`, userID, url, e.Secret).Scan(&e.ID, &e.CreatedAt); err != nil {
 		return Endpoint{}, fmt.Errorf("insert webhook endpoint: %w", err)
+	}
+	// Where payment data goes is a security matter: the user is told (ADR 0017).
+	if err := outbox.Write(ctx, tx, outbox.WebhookCreated, e.ID, outbox.SecurityEvent{
+		UserID: userID, WebhookID: e.ID, URL: e.URL, At: e.CreatedAt.UTC()}); err != nil {
+		return Endpoint{}, err
 	}
 	return e, nil
 }
