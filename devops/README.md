@@ -12,6 +12,9 @@ Everything needed to run and operate FinCore locally.
 | `scripts/gate.sh` | The phase gate: everything CI runs, in order ([TESTING](../docs/TESTING.md)) |
 | `scripts/smoke.sh` | Real binaries over HTTP on a fresh database |
 | `scripts/compose-check.sh`, `ai-check.sh`, `monitoring-check.sh`, `web-check.sh` | The Compose stack checked as an operator would; shared helpers in `scripts/lib.sh` |
+| `docker/nats/nats.conf` | NATS: two accounts, the worker and the AI service each allowed only their part (ADR 0018) |
+| `deploy/` | The hosted deployment (ADR 0019): production override, Caddyfile, `setup.sh`, `backup.sh`. How-to: [docs/DEPLOY.md](../docs/DEPLOY.md) |
+| `scripts/deploy-check.sh` | The production configuration run locally (Caddy with a local CA) |
 | `scripts/monitoring-lint.sh` | Static monitoring checks (generated files, promtool, amtool) |
 | `scripts/loadtest.sh` | k6 load test and its report ([results](../docs/performance/README.md)) |
 

@@ -7,12 +7,15 @@ Routes:
   GET /v1/analytics/accounts/{account_id}
                                 one account's history profile (ADMIN)
   GET /v1/analytics/anomalies   transfers ranked by anomaly score, with reasons (ADMIN, advisory)
+  GET /v1/analytics/live        payments flagged as they happened, from NATS (ADMIN, advisory)
 
 Every /v1 route needs a FinCore access token (from POST /api/v1/auth/login on
 the Go API). Errors use the same envelope as the Go API:
 {"error": {"code", "message", "request_id"}}.
 """
 
+import asyncio
+import contextlib
 import logging
 import re
 import secrets
@@ -35,6 +38,7 @@ from fincore_ai import __version__
 from fincore_ai.analytics import failure_analysis
 from fincore_ai.anomaly import WindowTooLarge, anomalies, load
 from fincore_ai.auth import InvalidToken, Verifier
+from fincore_ai.live import Live
 from fincore_ai.params import (
     ANOMALY_PARAMS,
     PROFILE_PARAMS,
@@ -76,13 +80,24 @@ def create_app(
     registry: CollectorRegistry,
     max_window_days: int = 92,
     anomaly_row_cap: int = 100_000,
+    live: Live | None = None,
 ) -> FastAPI:
     scoring = threading.Lock()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         pool.open(wait=False)  # start even if the database is down; /readyz says so
+        stop = asyncio.Event()
+        task = asyncio.create_task(live.run(stop)) if live else None
         yield
+        stop.set()
+        if task:
+            try:
+                await asyncio.wait_for(task, timeout=10)
+            except TimeoutError:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
         pool.close()
 
     app = FastAPI(
@@ -267,5 +282,11 @@ def create_app(
             ) from None
         finally:
             scoring.release()
+
+    @app.get("/v1/analytics/live")
+    def live_flags(_: Annotated[Identity, Depends(admin)]) -> dict[str, Any]:
+        if live is None:
+            raise ApiError(503, "LIVE_SCORING_OFF", "Live scoring is not configured (NATS_URL).")
+        return live.recent()
 
     return app

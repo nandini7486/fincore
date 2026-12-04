@@ -305,6 +305,51 @@ func TestMigrations(t *testing.T) {
 		})
 	})
 
+	// Migration 19 (ADR 0018): a queued stream message goes to a known
+	// subject, is a JSON object, and "published" always has a time; one per
+	// event.
+	streamRow := func(t *testing.T, tx pgx.Tx, f fixture, cols, vals string) error {
+		t.Helper()
+		var event string
+		if err := tx.QueryRow(ctx, `INSERT INTO outbox_events (event_type, aggregate_id, payload)
+			VALUES ('payment.succeeded', $1, '{}') RETURNING id`, f.payment).Scan(&event); err != nil {
+			t.Fatal(err)
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO stream_messages (event_id, `+cols+`) VALUES ($1, `+vals+`)`, event)
+		return err
+	}
+	for name, c := range map[string]struct{ cols, vals string }{
+		"an unknown subject":       {"subject, payload", `'fincore.events.>', '{}'`},
+		"a subject outside":        {"subject, payload", `'elsewhere.payment.succeeded', '{}'`},
+		"a payload not an object":  {"subject, payload", `'fincore.events.payment.succeeded', '[1]'`},
+		"published without a time": {"subject, payload, status", `'fincore.events.payment.succeeded', '{}', 'published'`},
+		"a time without published": {"subject, payload, published_at", `'fincore.events.payment.succeeded', '{}', now()`},
+		"an unknown status":        {"subject, payload, status", `'fincore.events.payment.succeeded', '{}', 'failed'`},
+		"negative attempts":        {"subject, payload, attempts", `'fincore.events.payment.succeeded', '{}', -1`},
+	} {
+		t.Run("stream_messages refuses "+name, func(t *testing.T) {
+			inTx(t, conn, func(tx pgx.Tx) {
+				wantSQLState(t, streamRow(t, tx, seed(t, tx), c.cols, c.vals), sqlstateCheckViolation)
+			})
+		})
+	}
+	t.Run("one stream message per event", func(t *testing.T) {
+		inTx(t, conn, func(tx pgx.Tx) {
+			f := seed(t, tx)
+			var event string
+			if err := tx.QueryRow(ctx, `INSERT INTO outbox_events (event_type, aggregate_id, payload)
+				VALUES ('payment.succeeded', $1, '{}') RETURNING id`, f.payment).Scan(&event); err != nil {
+				t.Fatal(err)
+			}
+			q := `INSERT INTO stream_messages (event_id, subject, payload) VALUES ($1, 'fincore.events.payment.succeeded', '{}')`
+			if _, err := tx.Exec(ctx, q, event); err != nil {
+				t.Fatal(err)
+			}
+			_, err := tx.Exec(ctx, q, event)
+			wantSQLState(t, err, sqlstateUniqueViolation)
+		})
+	})
+
 	t.Run("no temporary tables for the application roles", func(t *testing.T) {
 		for _, role := range []string{"fincore_app", "fincore_ai"} {
 			inTx(t, conn, func(tx pgx.Tx) {
@@ -408,6 +453,11 @@ func TestMigrations(t *testing.T) {
 		`UPDATE email_messages SET user_id = NULL`,
 		`UPDATE email_messages SET kind = 'payment.sent'`,
 		`DELETE FROM email_messages`,
+		// Migration 19: what is published is fixed when queued.
+		`UPDATE stream_messages SET payload = '{}'`,
+		`UPDATE stream_messages SET subject = 'fincore.events.topup.succeeded'`,
+		`UPDATE stream_messages SET event_id = NULL`,
+		`DELETE FROM stream_messages`,
 		`UPDATE users SET name = 'x'`,
 	} {
 		t.Run("fincore_app denied: "+stmt, func(t *testing.T) {
@@ -436,6 +486,10 @@ func TestMigrations(t *testing.T) {
 		`UPDATE email_messages SET status = 'failed', attempts = 1, next_attempt_at = now(), last_error = 'x', sent_at = NULL`,
 		`INSERT INTO email_messages (user_id, event_id, kind, to_address, subject, body)
 			SELECT id, (SELECT id FROM outbox_events LIMIT 1), 'payment.sent', 'a@b.test', 's', 'b' FROM users WHERE false`,
+		// Migration 19.
+		`UPDATE stream_messages SET status = 'published', attempts = 1, next_attempt_at = now(), last_error = NULL, published_at = now() WHERE false`,
+		`INSERT INTO stream_messages (event_id, subject, payload)
+			SELECT id, 'fincore.events.payment.succeeded', '{}' FROM outbox_events WHERE false`,
 		`SELECT 1 FROM accounts FOR UPDATE`,
 		`SELECT 1 FROM users FOR UPDATE`,
 	} {

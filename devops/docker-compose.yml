@@ -123,6 +123,10 @@ services:
       SMTP_ADDR: ${SMTP_ADDR:-mailpit:1025}
       SMTP_FROM: ${SMTP_FROM:-receipts@fincore.test}
       SMTP_TLS: ${SMTP_TLS:-none}
+      # Payment events to NATS JetStream (ADR 0018), on Docker's network.
+      NATS_URL: ${NATS_URL:-nats://nats:4222}
+      NATS_USER: worker
+      NATS_PASSWORD: ${NATS_WORKER_PASSWORD:-fincore_nats_worker_local_dev}
     ports:
       - "127.0.0.1:${WORKER_METRICS_PORT:-9091}:9091"
     healthcheck:
@@ -159,6 +163,27 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # Carries payment events from the worker to the AI service (ADR 0018).
+  # Not published to the host: only containers on this network reach it, and
+  # only as the two users in nats.conf.
+  nats:
+    <<: *hardened
+    image: nats:2.15.3-alpine
+    command: ["-c", "/etc/nats/nats.conf"]
+    environment:
+      NATS_WORKER_PASSWORD: ${NATS_WORKER_PASSWORD:-fincore_nats_worker_local_dev}
+      NATS_AI_PASSWORD: ${NATS_AI_PASSWORD:-fincore_nats_ai_local_dev}
+    volumes:
+      - ./docker/nats/nats.conf:/etc/nats/nats.conf:ro
+      - natsdata:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    stop_grace_period: 10s
+    restart: unless-stopped
+
   # Admin CLI, run on demand:
   #   docker compose -f devops/docker-compose.yml run --rm fincorectl user create -name Alice -email alice@example.com
   fincorectl:
@@ -188,6 +213,10 @@ services:
       DATABASE_URL: postgres://${AI_DB_USER:-fincore_ai_login}:${AI_DB_PASSWORD:-fincore_ai_local_dev}@postgres:5432/${POSTGRES_DB:-fincore}?sslmode=disable
       JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:-}
       METRICS_PORT: "9092"
+      # Scores each payment as it happens (ADR 0018); empty NATS_URL turns it off.
+      NATS_URL: ${AI_NATS_URL-nats://nats:4222}
+      NATS_USER: ai
+      NATS_PASSWORD: ${NATS_AI_PASSWORD:-fincore_nats_ai_local_dev}
     ports:
       - "127.0.0.1:${AI_PORT:-8090}:8000"
       - "127.0.0.1:${AI_METRICS_PORT:-9094}:9092"
@@ -293,6 +322,7 @@ services:
 
 volumes:
   pgdata:
+  natsdata:
   promdata:
   grafana-data:
 
@@ -302,3 +332,6 @@ networks:
     ipam:
       config:
         - subnet: 172.30.57.0/24
+          # Containers without a fixed address get one from the upper half,
+          # so they can never take a fixed one (web .10, Caddy .20).
+          ip_range: 172.30.57.128/25

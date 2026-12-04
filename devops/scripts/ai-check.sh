@@ -9,7 +9,10 @@
 #   - database outage -> 503 and recovery; Prometheus discovers the service;
 #   - synthetic history (Phase 9b) loads through the image's fincorectl as the
 #     least-privilege login, reconciles, refuses a second load, and the AI
-#     service profiles its accounts and ranks its anomalies (Phase 10).
+#     service profiles its accounts and ranks its anomalies (Phase 10);
+#   - live scoring (Phase 13b, ADR 0018): payments made through the Go API go
+#     worker -> NATS JetStream -> AI service, a burst is flagged as it happens,
+#     and a NATS outage loses nothing.
 #
 # Usage: devops/scripts/ai-check.sh      (about 2 minutes)
 # Requires: docker (with compose), curl, jq, uuidgen.
@@ -21,11 +24,11 @@ export POSTGRES_PORT=55459 API_PORT=18680 API_METRICS_PORT=19690 WORKER_METRICS_
 export AI_PORT=18690 AI_METRICS_PORT=19694 PROMETHEUS_PORT=19695 ALERTMANAGER_PORT=19696
 export FINCORE_VERSION=${FINCORE_VERSION:-ai-check}
 BASE="http://127.0.0.1:$API_PORT" AI="http://127.0.0.1:$AI_PORT" PROM="http://127.0.0.1:$PROMETHEUS_PORT"
-DC_PROFILES="ai monitoring" LOG_SERVICES="ai api"
+DC_PROFILES="ai monitoring" LOG_SERVICES="ai api worker nats"
 compose_setup
 
-echo "== build and start (api, worker, ai, prometheus)"
-compose_start 180 postgres api worker ai prometheus
+echo "== build and start (api, worker, nats, ai, prometheus)"
+compose_start 180 postgres nats api worker ai prometheus
 
 echo "== the AI container"
 AI_ID=$(dc ps -q ai)
@@ -92,6 +95,54 @@ req GET "$AI/v1/analytics/failures" "$ADMIN_API"; check "API tokens (fct_) are n
 req POST /api/v1/auth/logout-all "$ADMIN_JWT"
 check "logout-all in Go" '[ "$CODE" = 204 ]'
 req GET "$AI/v1/analytics/failures" "$ADMIN_JWT"; check "...revokes the token in the AI service immediately" '[ "$CODE" = 401 ]'
+
+echo "== live scoring: Go API -> worker -> NATS -> AI service (ADR 0018)"
+live_connected() { req GET "$AI/v1/analytics/live" "$ADMIN_JWT"; [ "$(jq -r .connected <<<"$BODY")" = true ]; }
+live_flagged() { # PAYMENT_ID: flagged for the burst rule
+  req GET "$AI/v1/analytics/live" "$ADMIN_JWT"
+  jq -e --arg p "$1" '.flagged[] | select(.payment_id == $p) | .reasons[] | select(test("transfers by the sender within 10 minutes"))' <<<"$BODY" >/dev/null
+}
+ai_events() { # RESULTS (regex): sum of fincore_ai_live_events_total for them
+  curl -s "http://127.0.0.1:$AI_METRICS_PORT/metrics" |
+    awk -v re="^fincore_ai_live_events_total[{]result=\"($1)\"[}]" '$0 ~ re {n += $2} END {print n + 0}'
+}
+stream_rows() { owner_sql "SELECT count(*) FROM stream_messages WHERE status = '$1' ${2:-}"; }
+money_events() { owner_sql "SELECT count(*) FROM outbox_events WHERE event_type IN ('payment.succeeded', 'topup.succeeded')"; }
+worker_metric() { curl -s "http://127.0.0.1:$WORKER_METRICS_PORT/metrics" | grep -qE "^$1\$"; }
+
+NATS_ID=$(dc ps -q nats)
+check "NATS is healthy, hardened and not published to the host" \
+  '[ "$(docker inspect -f "{{.State.Health.Status}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}}" "$NATS_ID")" = "healthy true [ALL]" ] && [ -z "$(docker port "$NATS_ID")" ]'
+ADMIN_JWT=$(login admin@ai.test "plum river quiet orbit")
+check "the AI service is reading from NATS" 'until_ok 60 live_connected'
+req POST "/api/v1/accounts/$A/topups" "$ADMIN_API" '{"amount":"5000.00","currency":"INR"}' "$(uuidgen)"
+check "alice topped up" '[ "$CODE" = 201 ]'
+# Ten transfers within a minute: the burst rule fires from the eighth.
+LAST="" OK=0
+for i in $(seq 1 10); do
+  req POST /api/v1/payments "$ALICE_API" "{\"sender_account_id\":\"$A\",\"receiver_account_id\":\"$B\",\"amount\":\"1.0$((i % 10))\",\"currency\":\"INR\"}" "$(uuidgen)"
+  if [ "$CODE" = 201 ]; then OK=$((OK + 1)); LAST=$(jq -r .payment_id <<<"$BODY"); fi
+done
+check "ten transfers succeeded" '[ "$OK" = 10 ]'
+check "the worker published every payment event, none left pending" 'until_ok 30 "[ \"\$(stream_rows published)\" = \"\$(money_events)\" ] && [ \"\$(stream_rows pending)\" = 0 ]"'
+check "the burst is flagged by the AI service as it happens" 'until_ok 30 "live_flagged $LAST"'
+req GET "$AI/v1/analytics/live" "$ALICE_JWT"; check "...and only admins see the flags" '[ "$CODE" = 403 ]'
+check "AI metrics: the 10 transfers scored, at least 3 flagged, none refused" \
+  'until_ok 20 "[ \$(ai_events \"clean|flagged\") = 10 ]" && [ "$(ai_events flagged)" -ge 3 ] && [ "$(ai_events "invalid|error")" = 0 ]'
+check "worker metrics: connected to NATS, nothing pending" \
+  'worker_metric "fincore_stream_connected 1" && worker_metric "fincore_stream_pending_messages 0" && worker_metric "fincore_stream_publish_total[{]result=\"published\"[}] [0-9]+"'
+
+echo "== NATS outage: payments wait in the database and go out afterwards"
+dc stop -t 10 nats >/dev/null 2>&1
+req POST /api/v1/payments "$BOB_API" "{\"sender_account_id\":\"$B\",\"receiver_account_id\":\"$A\",\"amount\":\"2.00\",\"currency\":\"INR\"}" "$(uuidgen)"
+check "payments still succeed while NATS is down" '[ "$CODE" = 201 ]'
+check "...and the event waits, with the error recorded" 'until_ok 30 "[ \"\$(stream_rows pending \"AND last_error IS NOT NULL\")\" = 1 ]"'
+check "the worker reports it is disconnected" 'until_ok 20 "worker_metric \"fincore_stream_connected 0\""'
+dc start nats >/dev/null 2>&1
+check "after NATS returns the event is published" 'until_ok 90 "[ \"\$(stream_rows pending)\" = 0 ]"'
+check "...and the AI service scores it (the stream survived the restart)" 'until_ok 90 "[ \$(ai_events \"clean|flagged\") = 11 ]"'
+LOGS_W=$(dc logs --no-color worker nats ai 2>&1)
+check "no NATS password in the worker, NATS or AI logs" '! grep -qE "fincore_nats_(worker|ai)_local_dev" <<<"$LOGS_W"'
 
 echo "== outage and recovery"
 dc stop -t 10 postgres >/dev/null 2>&1

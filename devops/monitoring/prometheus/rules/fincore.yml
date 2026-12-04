@@ -173,6 +173,31 @@ groups:
           summary: "{{ $value | humanizePercentage }} of email attempts are failing"
           description: "Every email goes through our own SMTP relay, so failures are ours: the relay is down, refusing us, or its TLS or credentials changed."
           runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincoreemailerrorshigh"
+      - alert: FinCoreStreamLagging
+        expr: fincore_stream_oldest_pending_seconds > 300
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "A payment event has waited {{ $value | humanizeDuration }} to reach NATS"
+          description: "Payment events are queued in stream_messages but not reaching NATS JetStream: NATS is down, the worker cannot log in, or the stream is full. Nothing is lost; consumers such as live scoring are behind."
+          runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincorestreamlagging"
+      # Only an AI service with live scoring on exports these.
+      - alert: FinCoreLiveScoringDown
+        expr: fincore_ai_live_connected == 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "The AI service is not reading payments from NATS"
+          description: "Live scoring has been disconnected for 10 minutes. Payments are not affected; flags for new payments arrive late."
+          runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincorelivescoringdown"
+      - alert: FinCoreLiveScoringBehind
+        expr: fincore_ai_live_pending_events > 500
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} payments are waiting to be scored"
+          description: "The AI service reads payments more slowly than they arrive, or keeps retrying them (its database is slow or down)."
+          runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincorelivescoringbehind"
 
   - name: fincore-security
     rules:

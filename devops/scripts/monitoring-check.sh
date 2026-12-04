@@ -36,7 +36,7 @@ firing() { pq "ALERTS{alertname=\"$1\",alertstate=\"firing\"}" | jq -e '.data.re
 in_am() { curl -s "$AM/api/v2/alerts?active=true" | jq -e --arg a "$1" 'map(select(.labels.alertname == $a)) | length > 0' >/dev/null; }
 
 echo "== start (app + monitoring)"
-compose_start 180 postgres api worker prometheus alertmanager grafana
+compose_start 180 postgres api worker nats prometheus alertmanager grafana
 
 echo "== wiring"
 check "all 4 scrape targets up" 'until_ok 60 "[ \"\$(curl -s $PROM/api/v1/targets | jq \"[.data.activeTargets[] | select(.health == \\\"up\\\")] | length\")\" = 4 ]"'

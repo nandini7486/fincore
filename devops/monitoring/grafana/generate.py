@@ -113,6 +113,16 @@ ts("Attempts", [("sum by (result) (rate(fincore_email_messages_total[1m]))", "{{
 ts("SMTP conversation p95", [("histogram_quantile(0.95, sum by (le) (rate(fincore_email_attempt_duration_seconds_bucket[5m])))", "p95")],
    "s", w=8, x=16, desc="One message, connect to QUIT; capped by the 30 s deadline.")
 
+row("Payment events (NATS)")
+ts("Waiting to be published", [("fincore_stream_pending_messages", "pending"),
+                               ("fincore_stream_oldest_pending_seconds", "oldest (s)")], w=8,
+   desc="Oldest over 5 min for 5 min: FinCoreStreamLagging. Events wait in stream_messages while NATS is down (ADR 0018).")
+ts("Publishes", [("sum by (result) (rate(fincore_stream_publish_total[1m]))", "{{result}}"),
+                 ("fincore_stream_connected", "connected")], "ops", w=8, x=8)
+ts("Live scoring", [("sum by (result) (rate(fincore_ai_live_events_total[1m]))", "{{result}}"),
+                    ("fincore_ai_live_pending_events", "waiting in NATS")], w=8, x=16,
+   desc="AI service, from NATS: clean, flagged, duplicate, invalid, error (retried). FinCoreLiveScoringDown / Behind.")
+
 row("Security")
 ts("Requests refused by rate limits", [("sum by (limit) (rate(fincore_rate_limited_total[1m]))", "{{limit}}")], "reqps", w=12,
    desc="auth_failure (bad tokens per IP), login_account (password attempts per account), login_ip (password attempts per IP, before hashing), user, money_write. ADR 0006/0008.")

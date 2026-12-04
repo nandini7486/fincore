@@ -38,6 +38,8 @@ It is written in Go on PostgreSQL, with a read-only Python service for analytics
 | 11 | Live notifications (SSE); React dashboard ([ADR 0015](docs/decisions/0015-dashboard.md)) | ✅ |
 | 12 | Webhooks: signed, retried for 24 h, SSRF-safe; delivery log, resend, secret rotation, alerts and a dashboard panel ([ADR 0016](docs/decisions/0016-webhooks.md)) | ✅ |
 | 13a | Email receipts and security emails over SMTP, to Mailpit locally; injection-safe ([ADR 0017](docs/decisions/0017-email.md)) | ✅ |
+| 13b | Payment events on NATS JetStream; the AI service scores each payment as it happens ([ADR 0018](docs/decisions/0018-nats-jetstream.md)) | ✅ |
+| 13c | Free hosted deployment: one Oracle Always Free Arm VM, Caddy with Let's Encrypt, required secrets, nightly backups ([ADR 0019](docs/decisions/0019-free-deployment.md), [how to deploy](docs/DEPLOY.md)) | ✅ (tested locally; the server is yours to create) |
 
 ## Problems this project tackles
 
@@ -157,7 +159,7 @@ A separate FastAPI service ([ai-service/README.md](ai-service/README.md)):
 ## Run with Docker
 
 ```sh
-docker compose -f devops/docker-compose.yml up -d --build --wait   # postgres -> migrate -> api + worker, mailpit
+docker compose -f devops/docker-compose.yml up -d --build --wait   # postgres -> migrate -> api + worker, mailpit, nats
 docker compose -f devops/docker-compose.yml run --rm fincorectl user create -name Alice -email alice@example.com
 curl http://localhost:8080/readyz
 ```
@@ -168,7 +170,9 @@ Add:
 - `--profile ai` for the AI service
 
 Every email the worker sends is in Mailpit at http://127.0.0.1:8025; none
-leaves the machine. See [devops/README.md](devops/README.md) for the image,
+leaves the machine. The worker also publishes each payment to NATS
+JetStream, where the AI service (with `--profile ai`) scores it as it
+happens: `GET /v1/analytics/live` on the AI service. See [devops/README.md](devops/README.md) for the image,
 start order, privileges and metrics.
 
 ## Run locally (Go on the host)

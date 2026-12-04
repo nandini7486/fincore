@@ -28,7 +28,7 @@ DC_PROFILES="web" LOG_SERVICES="web api"
 compose_setup
 
 echo "== build and start (api, worker, web, mailpit)"
-compose_start 180 postgres api worker web mailpit
+compose_start 180 postgres api worker web mailpit nats
 
 echo "== the web container"
 WEB_ID=$(dc ps -q web)

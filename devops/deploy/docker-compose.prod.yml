@@ -1,0 +1,92 @@
+# The hosted FinCore (ADR 0019): layered on devops/docker-compose.yml.
+#
+#   docker compose -f devops/docker-compose.yml -f devops/deploy/docker-compose.prod.yml \
+#     --env-file devops/deploy/.env.prod --profile web --profile ai --profile monitoring up -d --wait
+#
+# devops/deploy/setup.sh writes .env.prod and runs this. What changes from
+# local:
+#   - Caddy in front, the only container published beyond the machine
+#     (ports 80 and 443): TLS from Let's Encrypt, http -> https.
+#   - Every password and the JWT key must be set: no local defaults. A
+#     missing one stops Compose before anything starts.
+#   - Everything else stays on 127.0.0.1 of the server (Grafana, Mailpit,
+#     Prometheus): reach them through an SSH tunnel, never the internet.
+
+x-required-db: &required-db
+  DATABASE_URL: postgres://fincore_api:${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env.prod}@postgres:5432/fincore?sslmode=disable
+
+services:
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env.prod}
+      WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD:?set WORKER_DB_PASSWORD in .env.prod}
+      AI_DB_PASSWORD: ${AI_DB_PASSWORD:?set AI_DB_PASSWORD in .env.prod}
+
+  migrate:
+    environment:
+      DATABASE_URL: postgres://fincore:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod}@postgres:5432/fincore?sslmode=disable
+
+  api:
+    environment:
+      <<: *required-db
+      JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:?set JWT_SIGNING_KEY in .env.prod}
+
+  worker:
+    environment:
+      DATABASE_URL: postgres://fincore_worker:${WORKER_DB_PASSWORD:?set WORKER_DB_PASSWORD in .env.prod}@postgres:5432/fincore?sslmode=disable
+      NATS_PASSWORD: ${NATS_WORKER_PASSWORD:?set NATS_WORKER_PASSWORD in .env.prod}
+      # Hourly is plenty on a small server.
+      RECONCILE_INTERVAL: 1h
+
+  fincorectl:
+    environment:
+      <<: *required-db
+
+  nats:
+    environment:
+      NATS_WORKER_PASSWORD: ${NATS_WORKER_PASSWORD:?set NATS_WORKER_PASSWORD in .env.prod}
+      NATS_AI_PASSWORD: ${NATS_AI_PASSWORD:?set NATS_AI_PASSWORD in .env.prod}
+
+  ai:
+    environment:
+      DATABASE_URL: postgres://fincore_ai_login:${AI_DB_PASSWORD:?set AI_DB_PASSWORD in .env.prod}@postgres:5432/fincore?sslmode=disable
+      JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?set JWT_PUBLIC_KEY in .env.prod}
+      NATS_PASSWORD: ${NATS_AI_PASSWORD:?set NATS_AI_PASSWORD in .env.prod}
+
+  grafana:
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env.prod}
+
+  caddy:
+    image: caddy:2.10.2-alpine
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE] # ports 80 and 443
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      FINCORE_DOMAIN: ${FINCORE_DOMAIN:?set FINCORE_DOMAIN in .env.prod}
+      # Empty in production. deploy-check sets "local_certs" (a local CA,
+      # no Let's Encrypt).
+      CADDY_GLOBAL_OPTIONS: ${CADDY_GLOBAL_OPTIONS:-}
+    ports:
+      - "${PUBLIC_HTTP_PORT:-80}:80"
+      - "${PUBLIC_HTTPS_PORT:-443}:443"
+    volumes:
+      # Paths are relative to devops/ (the first Compose file), not this file.
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data # certificates: keep across restarts (Let's Encrypt rate limits)
+      - caddy-config:/config
+    tmpfs: [/tmp]
+    networks:
+      default:
+        # frontend/nginx.conf believes X-Real-IP only from this address.
+        ipv4_address: 172.30.57.20
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+
+volumes:
+  caddy-data:
+  caddy-config:

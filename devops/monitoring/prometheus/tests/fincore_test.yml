@@ -504,6 +504,100 @@ tests:
   - eval_time: 55m
     alertname: FinCoreEmailErrorsHigh
     exp_alerts: []
+- name: payment events not reaching NATS for 5 minutes
+  interval: 1m
+  input_series:
+  - series: fincore_stream_oldest_pending_seconds{job="fincore-worker",instance="worker:9091"}
+    values: 0 60+60x15
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: FinCoreStreamLagging
+    exp_alerts: []
+  - eval_time: 12m
+    alertname: FinCoreStreamLagging
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: fincore-worker
+        instance: worker:9091
+      exp_annotations:
+        summary: A payment event has waited 12m 0s to reach NATS
+        description: 'Payment events are queued in stream_messages but not reaching NATS JetStream: NATS is down, the worker cannot log in, or the stream is full. Nothing is lost; consumers such as live
+          scoring are behind.'
+        runbook_url: https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincorestreamlagging
+- name: a short NATS restart does not alert
+  interval: 1m
+  input_series:
+  - series: fincore_stream_oldest_pending_seconds{job="fincore-worker",instance="worker:9091"}
+    values: 0 60 120 180 240 0 0 0 0 0 0 0 0 0 0
+  alert_rule_test:
+  - eval_time: 4m
+    alertname: FinCoreStreamLagging
+    exp_alerts: []
+  - eval_time: 14m
+    alertname: FinCoreStreamLagging
+    exp_alerts: []
+- name: live scoring disconnected for 10 minutes
+  interval: 1m
+  input_series:
+  - series: fincore_ai_live_connected{job="fincore-ai",instance="172.18.0.9:9092"}
+    values: 1 1 0x20
+  alert_rule_test:
+  - eval_time: 11m
+    alertname: FinCoreLiveScoringDown
+    exp_alerts: []
+  - eval_time: 14m
+    alertname: FinCoreLiveScoringDown
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: fincore-ai
+        instance: 172.18.0.9:9092
+      exp_annotations:
+        summary: The AI service is not reading payments from NATS
+        description: Live scoring has been disconnected for 10 minutes. Payments are not affected; flags for new payments arrive late.
+        runbook_url: https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincorelivescoringdown
+- name: live scoring reconnecting within minutes does not alert
+  interval: 1m
+  input_series:
+  - series: fincore_ai_live_connected{job="fincore-ai",instance="172.18.0.9:9092"}
+    values: 1 0 0 0 1 1 1 0 0 0 1x10
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: FinCoreLiveScoringDown
+    exp_alerts: []
+  - eval_time: 15m
+    alertname: FinCoreLiveScoringDown
+    exp_alerts: []
+- name: payments waiting to be scored for 15 minutes
+  interval: 1m
+  input_series:
+  - series: fincore_ai_live_pending_events{job="fincore-ai",instance="172.18.0.9:9092"}
+    values: 0 800x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: FinCoreLiveScoringBehind
+    exp_alerts: []
+  - eval_time: 20m
+    alertname: FinCoreLiveScoringBehind
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: fincore-ai
+        instance: 172.18.0.9:9092
+      exp_annotations:
+        summary: 800 payments are waiting to be scored
+        description: The AI service reads payments more slowly than they arrive, or keeps retrying them (its database is slow or down).
+        runbook_url: https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincorelivescoringbehind
+- name: a burst of payments to score does not alert
+  interval: 1m
+  input_series:
+  - series: fincore_ai_live_pending_events{job="fincore-ai",instance="172.18.0.9:9092"}
+    values: 0 2000 1500 900 400 0x20
+  alert_rule_test:
+  - eval_time: 20m
+    alertname: FinCoreLiveScoringBehind
+    exp_alerts: []
 - name: sustained credential guessing, not a single burst
   interval: 1m
   input_series:
