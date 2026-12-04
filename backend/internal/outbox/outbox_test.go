@@ -449,3 +449,27 @@ func TestUnstorableHandlerErrorDoesNotBlockTheQueue(t *testing.T) {
 		t.Fatal("the event behind them was not delivered")
 	}
 }
+
+// Combine runs every handler for a type, in order, in one transaction; the
+// first error stops the rest and fails the event for all.
+func TestCombine(t *testing.T) {
+	var ran []string
+	h := func(name string, err error) outbox.Handler {
+		return func(context.Context, pgx.Tx, outbox.Event) error { ran = append(ran, name); return err }
+	}
+	boom := errors.New("boom")
+	c := outbox.Combine(
+		map[string]outbox.Handler{"a": h("a1", nil), "b": h("b1", boom)},
+		map[string]outbox.Handler{"a": h("a2", nil), "b": h("b2", nil), "c": h("c2", nil)},
+	)
+	if len(c) != 3 {
+		t.Fatalf("types = %d", len(c))
+	}
+	if err := c["a"](context.Background(), nil, outbox.Event{}); err != nil || strings.Join(ran, ",") != "a1,a2" {
+		t.Fatalf("a: %v %v", err, ran)
+	}
+	ran = nil
+	if err := c["b"](context.Background(), nil, outbox.Event{}); !errors.Is(err, boom) || strings.Join(ran, ",") != "b1" {
+		t.Fatalf("b: %v %v", err, ran)
+	}
+}

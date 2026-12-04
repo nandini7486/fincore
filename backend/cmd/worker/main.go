@@ -1,8 +1,9 @@
 // Command worker delivers outbox events and runs housekeeping jobs.
 //
 // It polls outbox_events, turning payment.succeeded and
-// topup.succeeded events into in-app notifications, and periodically deletes
-// expired idempotency records. Several workers can run at once: events are
+// topup.succeeded events into in-app notifications and queued webhooks; sends
+// the webhooks (ADR 0016); and periodically deletes expired idempotency
+// records. Several workers can run at once: events are
 // claimed with FOR UPDATE SKIP LOCKED.
 //
 // Usage:
@@ -10,7 +11,8 @@
 //	DATABASE_URL=postgres://... go run ./cmd/worker
 //
 // Optional: WORKER_POLL_INTERVAL (default 1s), IDEMPOTENCY_CLEANUP_INTERVAL
-// (default 1m), RECONCILE_INTERVAL (default 5m, "off" disables), DB_MAX_CONNS, METRICS_ADDR (default :9091, "off" disables).
+// (default 1m), RECONCILE_INTERVAL (default 5m, "off" disables), DB_MAX_CONNS, METRICS_ADDR (default :9091, "off" disables),
+// WEBHOOK_SENDERS (default 4), WEBHOOK_DEV_HOSTS (local test receivers only).
 package main
 
 import (
@@ -33,6 +35,7 @@ import (
 	"github.com/nandini7486/fincore/backend/internal/platform/db"
 	"github.com/nandini7486/fincore/backend/internal/platform/metrics"
 	"github.com/nandini7486/fincore/backend/internal/reconcile"
+	"github.com/nandini7486/fincore/backend/internal/webhooks"
 )
 
 func main() {
@@ -68,13 +71,22 @@ func run() error {
 	}
 	defer stopMetrics()
 
-	w := &outbox.Worker{DB: pool, Handlers: notifications.Handlers(), Observe: om.Observe}
+	w := &outbox.Worker{DB: pool, Handlers: outbox.Combine(notifications.Handlers(), webhooks.Handlers()), Observe: om.Observe}
+	dev := webhooks.ParseDevHosts(cfg.WebhookDevHosts)
+	if len(dev) > 0 {
+		slog.Warn("webhooks may reach these hosts on private addresses (development only)", "hosts", cfg.WebhookDevHosts)
+	}
+	sender := &webhooks.Sender{DB: pool, Client: webhooks.NewClient(dev), Observe: metrics.NewWebhooks(reg).Observe}
 	slog.Info("worker started", "poll_interval", cfg.WorkerPollInterval, "cleanup_interval", cfg.CleanupInterval, "version", metrics.Version)
 
 	rm := metrics.NewReconcile(reg)
 
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		sender.Run(ctx, cfg.WebhookSenders, cfg.WorkerPollInterval)
+	}()
 	go func() {
 		defer wg.Done()
 		w.Run(ctx, cfg.WorkerPollInterval)

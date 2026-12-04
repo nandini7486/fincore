@@ -23,6 +23,7 @@ import (
 	"github.com/nandini7486/fincore/backend/internal/platform/httpx"
 	"github.com/nandini7486/fincore/backend/internal/platform/metrics"
 	"github.com/nandini7486/fincore/backend/internal/ratelimit"
+	"github.com/nandini7486/fincore/backend/internal/webhooks"
 )
 
 func main() {
@@ -99,7 +100,7 @@ func run() error {
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: httpapi.NewRouter(httpapi.Deps{DB: pool, Metrics: metrics.NewHTTP(reg), Limits: limits(cfg.RateLimit),
-			Signer: signer, Stream: httpapi.DefaultStreamConfig(hub)}),
+			Signer: signer, Stream: httpapi.DefaultStreamConfig(hub), WebhookDevHosts: webhooks.ParseDevHosts(cfg.WebhookDevHosts)}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,

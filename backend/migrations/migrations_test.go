@@ -328,6 +328,13 @@ func TestMigrations(t *testing.T) {
 		`UPDATE outbox_events SET payload = '{}'`,
 		`UPDATE notifications SET message = 'x'`,
 		`UPDATE refresh_tokens SET user_id = NULL`,
+		`UPDATE webhook_endpoints SET url = 'https://attacker.example.com/'`,
+		`UPDATE webhook_endpoints SET secret = 'whsec_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'`,
+		`UPDATE webhook_endpoints SET user_id = NULL`,
+		`UPDATE webhook_deliveries SET body = '{}'`,
+		`UPDATE webhook_deliveries SET endpoint_id = NULL`,
+		`DELETE FROM webhook_endpoints`,
+		`DELETE FROM webhook_deliveries`,
 	} {
 		t.Run("fincore_app denied: "+stmt, func(t *testing.T) {
 			inTx(t, conn, func(tx pgx.Tx) {
@@ -345,6 +352,8 @@ func TestMigrations(t *testing.T) {
 		`UPDATE users SET auth_version = auth_version, password_hash = password_hash`,
 		`UPDATE outbox_events SET processed_at = now(), attempts = 0, last_error = NULL, next_attempt_at = now()`,
 		`UPDATE refresh_tokens SET used_at = now(), revoked_at = now()`,
+		`UPDATE webhook_endpoints SET disabled_at = now()`,
+		`UPDATE webhook_deliveries SET status = 'pending', attempts = 1, next_attempt_at = now(), last_status_code = 500, last_error = 'x', delivered_at = NULL`,
 		`SELECT 1 FROM accounts FOR UPDATE`,
 		`SELECT 1 FROM users FOR UPDATE`,
 	} {

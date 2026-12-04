@@ -12,6 +12,7 @@ import (
 	"github.com/nandini7486/fincore/backend/internal/platform/db"
 	"github.com/nandini7486/fincore/backend/internal/platform/httpx"
 	"github.com/nandini7486/fincore/backend/internal/platform/metrics"
+	"github.com/nandini7486/fincore/backend/internal/webhooks"
 )
 
 // Pool is the subset of *pgxpool.Pool the API needs.
@@ -33,6 +34,9 @@ type Deps struct {
 	// Signer issues and verifies JWT access tokens. Nil disables password
 	// login (API tokens still work).
 	Signer *auth.Signer
+	// WebhookDevHosts may be registered with http and private addresses
+	// (local test receivers only, ADR 0016).
+	WebhookDevHosts webhooks.DevHosts
 }
 
 // NewRouter builds the HTTP handler.
@@ -89,6 +93,9 @@ func NewRouter(d Deps) http.Handler {
 			r.Get("/accounts/{accountID}/payments", accountPayments(d.DB))
 			r.Get("/notifications", listNotifications(d.DB))
 			r.Get("/notifications/stream", streamNotifications(d.DB, d.Signer, d.Stream, d.Metrics))
+			r.Get("/webhooks", listWebhooks(d.DB))
+			r.Post("/webhooks", createWebhook(d.DB, d.WebhookDevHosts))
+			r.Delete("/webhooks/{webhookID}", deleteWebhook(d.DB))
 		})
 	})
 
