@@ -73,6 +73,7 @@ def test_writes_are_refused_even_with_read_only_switched_off(database: dict[str,
         "webhook_endpoints",
         "webhook_deliveries",
         "email_messages",
+        "stream_messages",
     ],
 )
 def test_base_tables_are_not_readable(database: dict[str, str], table: str) -> None:

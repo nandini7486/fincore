@@ -2,11 +2,13 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"net"
 	"net/mail"
 	"net/netip"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -57,6 +59,14 @@ type Config struct {
 	// EmailSenders is how many messages one worker sends at once
 	// (EMAIL_SENDERS, default 2).
 	EmailSenders int
+
+	// NATS (ADR 0018). NATSURL (NATS_URL, nats://host:port) empty turns
+	// publishing payment events off. Credentials come from NATS_USER and
+	// NATS_PASSWORD, never the URL, so they cannot end up in a log.
+	NATSURL, NATSUser, NATSPassword string
+	// StreamPublishers is how many events one worker publishes at once
+	// (STREAM_PUBLISHERS, default 2).
+	StreamPublishers int
 }
 
 // RateLimitConfig holds the API's rate limits.
@@ -95,6 +105,10 @@ func Load() (Config, error) {
 		SMTPUsername:       os.Getenv("SMTP_USERNAME"),
 		SMTPPassword:       os.Getenv("SMTP_PASSWORD"),
 		EmailSenders:       2,
+		NATSURL:            strings.TrimSpace(os.Getenv("NATS_URL")),
+		NATSUser:           os.Getenv("NATS_USER"),
+		NATSPassword:       os.Getenv("NATS_PASSWORD"),
+		StreamPublishers:   2,
 
 		RateLimit: RateLimitConfig{
 			AuthFailuresPerMin: 10, AuthFailuresBurst: 20,
@@ -165,6 +179,7 @@ func Load() (Config, error) {
 		{"RATE_LIMIT_MAX_KEYS", &cfg.RateLimit.MaxKeys, 1},
 		{"WEBHOOK_SENDERS", &cfg.WebhookSenders, 1},
 		{"EMAIL_SENDERS", &cfg.EmailSenders, 1},
+		{"STREAM_PUBLISHERS", &cfg.StreamPublishers, 1},
 	} {
 		if v := os.Getenv(f.key); v != "" {
 			n, err := strconv.Atoi(v)
@@ -184,6 +199,16 @@ func Load() (Config, error) {
 		}
 		if cfg.SMTPTLS != "starttls" && cfg.SMTPTLS != "none" {
 			return Config{}, fmt.Errorf("SMTP_TLS must be starttls or none, got %q", cfg.SMTPTLS)
+		}
+	}
+	if cfg.NATSURL != "" {
+		u, err := url.Parse(cfg.NATSURL)
+		if err != nil || (u.Scheme != "nats" && u.Scheme != "tls") || u.Hostname() == "" || u.Port() == "" ||
+			u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+			return Config{}, fmt.Errorf("NATS_URL must be nats://host:port or tls://host:port without credentials, got %q", redactURL(cfg.NATSURL))
+		}
+		if (cfg.NATSUser == "") != (cfg.NATSPassword == "") {
+			return Config{}, errors.New("NATS_USER and NATS_PASSWORD must be set together")
 		}
 	}
 	for _, c := range strings.Split(os.Getenv("TRUSTED_PROXIES"), ",") {
@@ -216,4 +241,13 @@ func getenv(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// redactURL hides a password in a URL before it goes into an error message.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "(unparseable)"
+	}
+	return u.Redacted()
 }

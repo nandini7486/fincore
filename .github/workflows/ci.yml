@@ -93,6 +93,22 @@ jobs:
           FINCORE_VERSION: ci-${{ github.sha }}
         run: devops/scripts/compose-check.sh
 
+  deploy:
+    # The hosted configuration (ADR 0019) on the runner: Caddy with a local
+    # CA, required secrets, exposure, client address through two proxies,
+    # backup and restore, arm64 availability of every image.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: backend/go.mod
+      - name: Deployment check
+        env:
+          FINCORE_VERSION: ci-${{ github.sha }}
+        run: devops/scripts/deploy-check.sh
+
   monitoring:
     # Alert rules are unit-tested (promtool), configs validated, generated
     # files must be current; then the stack is started and real alerts are

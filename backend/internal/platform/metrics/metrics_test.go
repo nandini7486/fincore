@@ -322,3 +322,57 @@ fincore_email_messages_total{result="sent"} 1
 		t.Fatal(err)
 	}
 }
+
+func TestStreamMetrics(t *testing.T) {
+	tdb := testdb.New(t)
+	ctx := context.Background()
+	reg := prometheus.NewRegistry()
+	connected := false
+	sm := metrics.NewStream(reg, tdb.App, func() bool { return connected })
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := tdb.Owner.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(pending, minOldest, maxOldest, conn float64) {
+		t.Helper()
+		if p := value(t, reg, "fincore_stream_pending_messages"); p != pending {
+			t.Errorf("pending = %v, want %v", p, pending)
+		}
+		if o := value(t, reg, "fincore_stream_oldest_pending_seconds"); o < minOldest || o > maxOldest {
+			t.Errorf("oldest = %v, want %v..%v", o, minOldest, maxOldest)
+		}
+		if c := value(t, reg, "fincore_stream_connected"); c != conn {
+			t.Errorf("connected = %v, want %v", c, conn)
+		}
+		if e := value(t, reg, "fincore_stream_backlog_scrape_error"); e != 0 {
+			t.Errorf("scrape error = %v", e)
+		}
+	}
+	check(0, 0, 0, 0)
+	connected = true
+	exec(`INSERT INTO outbox_events (event_type, aggregate_id, payload) SELECT 'payment.succeeded', gen_random_uuid(), '{}' FROM generate_series(1, 3)`)
+	exec(`INSERT INTO stream_messages (event_id, subject, payload, created_at)
+		SELECT id, 'fincore.events.payment.succeeded', '{}', now() - interval '10 minutes' FROM outbox_events`)
+	check(3, 599, 620, 1) // the oldest waited 10 minutes
+	exec(`UPDATE stream_messages SET status = 'published', published_at = now()
+		WHERE event_id IN (SELECT event_id FROM stream_messages LIMIT 2)`)
+	exec(`UPDATE stream_messages SET created_at = now() - interval '30 seconds' WHERE status = 'pending'`)
+	check(1, 29, 40, 1) // published ones no longer count
+	exec(`UPDATE stream_messages SET status = 'published', published_at = now()`)
+	check(0, 0, 0, 1)
+
+	sm.Observe("published", 2*time.Millisecond)
+	sm.Observe("retry", time.Second)
+	sm.Observe("published", time.Millisecond)
+	want := `
+# HELP fincore_stream_publish_total Attempts to publish a payment event to NATS, by result: published or retry.
+# TYPE fincore_stream_publish_total counter
+fincore_stream_publish_total{result="published"} 2
+fincore_stream_publish_total{result="retry"} 1
+`
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(want), "fincore_stream_publish_total"); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -16,6 +16,7 @@ from fincore_ai.app import create_app
 from fincore_ai.auth import Verifier
 from fincore_ai.config import ConfigError, Settings
 from fincore_ai.db import make_pool
+from fincore_ai.live import Live
 
 
 class JSONFormatter(logging.Formatter):
@@ -23,7 +24,7 @@ class JSONFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         out = {"time": self.formatTime(record), "level": record.levelname, "msg": record.getMessage()}
-        for key in ("request_id", "method", "route", "status"):
+        for key in ("request_id", "method", "route", "status", "payment_id", "reasons"):
             if hasattr(record, key):
                 out[key] = getattr(record, key)
         if record.exc_info:
@@ -45,7 +46,13 @@ def main() -> None:
 
     registry = CollectorRegistry()
     start_http_server(settings.metrics_port, registry=registry)
-    app = create_app(make_pool(settings.database_url), verifier, registry, settings.max_window_days)
+    pool = make_pool(settings.database_url)
+    live = None
+    if settings.nats_url:
+        live = Live(pool, registry, settings.nats_url, settings.nats_user, settings.nats_password)
+    else:
+        log.info("live scoring is off (NATS_URL is not set)")
+    app = create_app(pool, verifier, registry, settings.max_window_days, live=live)
     log.info("ai service starting", extra={"status": __version__})
     uvicorn.run(  # no "server: uvicorn" banner
         app,

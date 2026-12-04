@@ -3,6 +3,42 @@
 Newest first. Releases: [GitHub releases](https://github.com/nandini7486/fincore/releases).
 Check counts below are as of each phase; they are history, not current totals.
 
+- **Phase 13c: free deployment** ([ADR 0019](decisions/0019-free-deployment.md), [DEPLOY.md](DEPLOY.md)).
+  - **Target:** one Oracle Cloud Always Free Ampere VM (2 OCPU / 12 GB as of
+    mid-2026), the same Compose file plus `devops/deploy/docker-compose.prod.yml`.
+  - **Caddy** is the only public service: Let's Encrypt (or a free
+    `sslip.io` name), http → https, HSTS, no `Server` header, 64 KB bodies.
+    Grafana, Mailpit and Prometheus stay on the server's loopback (SSH
+    tunnel).
+  - **Client address through two proxies:** nginx believes `X-Real-IP` only
+    from Caddy's fixed address; a forged header is overwritten.
+  - **Secrets:** every password, the JWT key and the domain are required;
+    `setup.sh` generates them once into a mode-600 file.
+  - **Backups:** nightly `pg_dump`, last 7 kept; restore tested.
+  - **Fix found on the way:** Docker could give an ordinary container a
+    fixed proxy address (.10 or .20) once enough containers ran. Automatic
+    addresses now come from the upper half of the subnet.
+  - `deploy-check.sh` (30 checks) runs it all locally, in the gate and CI.
+- **Phase 13b: NATS JetStream and live scoring** ([ADR 0018](decisions/0018-nats-jetstream.md)).
+  - **Publishing:** payments and top-ups go to the `FINCORE_EVENTS` stream
+    through a second outbox table (`stream_messages`): queued in the outbox
+    transaction, published outside it under a 30 s lease, `Nats-Msg-Id` =
+    event ID (10-minute duplicate window), retried until published. NATS
+    down: payments still succeed and events wait in the database.
+  - **Live scoring:** the AI service reads payments through its durable
+    consumer, re-reads each from the database (a message that does not
+    match is refused), and checks it against the sender's last 30 days with
+    the anomaly rules. Flags: `GET /v1/analytics/live` (admin), logs,
+    metrics. Redeliveries are not rescored.
+  - **Security:** two NATS accounts. The AI user can only fetch and
+    acknowledge its own consumer; the worker can only publish and create the
+    stream and that consumer. Testing found that with one account the AI
+    user could make NATS write into the stream through a pull request's
+    reply subject; accounts close that.
+  - **Monitoring:** `FinCoreStreamLagging`, `FinCoreLiveScoringDown`,
+    `FinCoreLiveScoringBehind`, runbook entries, a Grafana row.
+  - **Database:** migration 19. `fincore_app` cannot change what is
+    published or delete it; the AI role cannot read it.
 - **Phase 13a: email** ([ADR 0017](decisions/0017-email.md)).
   - **Receipts:** payment sent, payment received and money added, to each
     party, with the amount, the other party's name, the payment ID and the

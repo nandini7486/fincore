@@ -37,7 +37,7 @@ emails_sent() { metric "$WORKER_METRICS_PORT" 'fincore_email_messages_total{resu
 metric() { curl -s "http://127.0.0.1:$1/metrics" | grep -v '^#' | grep -F -- "$2 " | awk '{print $NF}' | head -1 || true; }
 
 echo "== build and start ($FINCORE_VERSION)"
-compose_start 120 postgres api worker mailpit
+compose_start 120 postgres api worker mailpit nats
 
 echo "== containers"
 check "migrate ran once and exited 0" '[ "$(docker inspect -f "{{.State.ExitCode}}" "$(dc ps -aq migrate)")" = 0 ]'

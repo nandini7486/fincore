@@ -180,6 +180,43 @@ Every email goes through our SMTP relay, so this is ours to fix.
   Temporary failures retry for 24 hours, so nothing is lost if it returns
   in time.
 
+## FinCoreStreamLagging
+**Warning.** A payment event has waited more than 5 minutes to reach NATS
+JetStream (ADR 0018). Payments themselves are fine: events wait in
+`stream_messages` and nothing is lost. Consumers (live scoring) are behind.
+
+- Worker metric `fincore_stream_connected`: 0 means the worker cannot reach
+  NATS. `docker compose -f devops/docker-compose.yml ps nats` and its logs.
+- `SELECT last_error, count(*) FROM stream_messages WHERE status = 'pending' GROUP BY 1;`
+  - `Authorization Violation`: `NATS_WORKER_PASSWORD` differs between the
+    worker and NATS.
+  - `maximum bytes exceeded` / `insufficient resources`: the NATS volume is
+    full (`max_file_store` in `nats.conf`).
+  - `nats: no response from stream`: the stream was deleted; the worker
+    recreates it on its next attempt.
+- Once NATS is back the backlog drains by itself (retries back off to 1
+  minute at most).
+
+## FinCoreLiveScoringDown
+**Warning.** The AI service has not been reading from NATS for 10 minutes.
+Advisory only: payments are unaffected, flags arrive late.
+
+- AI service logs: `live scoring: not reading from NATS, retrying: ...`.
+  - `Authorization Violation`: `NATS_AI_PASSWORD` differs between the AI
+    service and NATS.
+  - `consumer not found` / `stream not found`: the worker creates both on
+    its first publish; make a payment, or check FinCoreStreamLagging.
+- Messages wait in the stream (7 days, 256 MiB) and are scored on return.
+
+## FinCoreLiveScoringBehind
+**Warning.** More than 500 payments have waited 15 minutes to be scored.
+
+- If `fincore_ai_live_events_total{result="error"}` is rising, scoring keeps
+  failing and retrying: check the AI service's database connection
+  (`/readyz`) and its logs.
+- Otherwise scoring is too slow for the traffic: one sender with a very
+  long history is the usual cause (each payment reads 30 days of it).
+
 ## FinCoreCredentialAttack
 **Warning.** Rate limits have been refusing more than 0.2 credential
 attempts per second for 10 minutes: bad tokens per IP, or password attempts

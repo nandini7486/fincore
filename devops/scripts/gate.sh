@@ -56,5 +56,7 @@ step "dashboard end to end (containers, two browsers)"
 step "monitoring lint (promtool, amtool, generated files)"; run_check monitoring-lint.sh
 step "monitoring check (stack, dashboards, real alerts end to end)"; run_check monitoring-check.sh
 
+step "deployment check (production configuration: Caddy, secrets, backups, arm64)"; run_check deploy-check.sh
+
 echo "== GATE $([ $fail = 0 ] && echo PASSED || echo FAILED)"
 exit $fail

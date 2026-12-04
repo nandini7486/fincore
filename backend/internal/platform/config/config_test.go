@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -154,4 +155,50 @@ func TestEmailConfig(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNATSConfig(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://x")
+	cfg, err := Load()
+	if err != nil || cfg.NATSURL != "" || cfg.StreamPublishers != 2 {
+		t.Fatalf("defaults: NATS must be off with 2 publishers: %+v, %v", cfg, err)
+	}
+	t.Setenv("NATS_URL", "nats://nats:4222")
+	t.Setenv("NATS_USER", "worker")
+	t.Setenv("NATS_PASSWORD", "s3cret")
+	if cfg, err = Load(); err != nil || cfg.NATSURL != "nats://nats:4222" || cfg.NATSUser != "worker" {
+		t.Fatalf("valid settings: %+v, %v", cfg, err)
+	}
+	t.Setenv("NATS_URL", "tls://nats.example:4222")
+	if _, err = Load(); err != nil {
+		t.Fatalf("tls:// refused: %v", err)
+	}
+	for _, bad := range []struct{ key, val string }{
+		{"NATS_URL", "nats:4222"},                          // no scheme
+		{"NATS_URL", "http://nats:4222"},                   // wrong scheme
+		{"NATS_URL", "nats://nats"},                        // no port
+		{"NATS_URL", "nats://worker:hunter2@nats:4222"},    // credentials in the URL
+		{"NATS_URL", "nats://nats:4222/x"},                 // a path
+		{"NATS_URL", "nats://nats:4222?x=1"},               // a query
+		{"NATS_URL", "nats://nats:4222,nats://other:4222"}, // a list: one server only
+		{"NATS_PASSWORD", ""},                              // user without password
+		{"STREAM_PUBLISHERS", "0"},
+	} {
+		t.Run(bad.key+"="+bad.val, func(t *testing.T) {
+			t.Setenv(bad.key, bad.val)
+			_, err := Load()
+			if err == nil {
+				t.Fatalf("%s=%q accepted", bad.key, bad.val)
+			}
+			if strings.Contains(err.Error(), "hunter2") {
+				t.Fatalf("the error shows the password: %v", err)
+			}
+		})
+	}
+	t.Run("password without user", func(t *testing.T) {
+		t.Setenv("NATS_USER", "")
+		if _, err := Load(); err == nil {
+			t.Fatal("NATS_PASSWORD without NATS_USER accepted")
+		}
+	})
 }

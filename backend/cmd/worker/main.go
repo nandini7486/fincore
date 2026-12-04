@@ -14,7 +14,9 @@
 // (default 1m), RECONCILE_INTERVAL (default 5m, "off" disables), DB_MAX_CONNS, METRICS_ADDR (default :9091, "off" disables),
 // WEBHOOK_SENDERS (default 4), WEBHOOK_DEV_HOSTS (local test receivers only),
 // SMTP_ADDR, SMTP_FROM, SMTP_TLS, SMTP_USERNAME, SMTP_PASSWORD, EMAIL_SENDERS
-// (email, ADR 0017; off unless SMTP_ADDR is set).
+// (email, ADR 0017; off unless SMTP_ADDR is set), NATS_URL, NATS_USER,
+// NATS_PASSWORD, STREAM_PUBLISHERS (payment events to NATS JetStream, ADR
+// 0018; off unless NATS_URL is set).
 package main
 
 import (
@@ -38,6 +40,7 @@ import (
 	"github.com/nandini7486/fincore/backend/internal/platform/db"
 	"github.com/nandini7486/fincore/backend/internal/platform/metrics"
 	"github.com/nandini7486/fincore/backend/internal/reconcile"
+	"github.com/nandini7486/fincore/backend/internal/stream"
 	"github.com/nandini7486/fincore/backend/internal/webhooks"
 )
 
@@ -75,7 +78,9 @@ func run() error {
 	defer stopMetrics()
 
 	emailOn := cfg.SMTPAddr != ""
-	w := &outbox.Worker{DB: pool, Handlers: outbox.Combine(notifications.Handlers(), webhooks.Handlers(), email.Handlers(emailOn)), Observe: om.Observe}
+	streamOn := cfg.NATSURL != ""
+	w := &outbox.Worker{DB: pool, Observe: om.Observe, Handlers: outbox.Combine(
+		notifications.Handlers(), webhooks.Handlers(), email.Handlers(emailOn), stream.Handlers(streamOn))}
 	dev := webhooks.ParseDevHosts(cfg.WebhookDevHosts)
 	if len(dev) > 0 {
 		slog.Warn("webhooks may reach these hosts on private addresses (development only)", "hosts", cfg.WebhookDevHosts)
@@ -99,6 +104,19 @@ func run() error {
 		}()
 	} else {
 		slog.Info("email is off (SMTP_ADDR is not set)")
+	}
+	if streamOn {
+		bus, err := stream.Connect(cfg.NATSURL, cfg.NATSUser, cfg.NATSPassword)
+		if err != nil {
+			return err
+		}
+		defer bus.Close()
+		pub := &stream.Publisher{DB: pool, Bus: bus, Observe: metrics.NewStream(reg, pool, bus.Connected).Observe}
+		slog.Info("publishing payment events to NATS", "nats_url", cfg.NATSURL, "stream", stream.StreamName)
+		wg.Go(func() { bus.Prepare(ctx) })
+		wg.Go(func() { pub.Run(ctx, cfg.StreamPublishers, cfg.WorkerPollInterval) })
+	} else {
+		slog.Info("publishing to NATS is off (NATS_URL is not set)")
 	}
 	wg.Add(4)
 	go func() {

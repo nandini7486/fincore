@@ -16,6 +16,7 @@ FinCore's payment data ([ADR 0011](../docs/decisions/0011-ai-service-read-only.m
 | `GET` | `/v1/analytics/failures?from=&to=&bucket=hour\|day` | FinCore access token, **ADMIN** | FAILED payments by reason and time, with zero-filled buckets |
 | `GET` | `/v1/analytics/accounts/{account_id}?from=&to=` | FinCore access token, **ADMIN** | One account's history profile (default: last 30 days) |
 | `GET` | `/v1/analytics/anomalies?from=&to=&limit=` | FinCore access token, **ADMIN** | Transfers ranked by anomaly score, with reasons (advisory; default 7 days, limit 50, max 500) |
+| `GET` | `/v1/analytics/live` | FinCore access token, **ADMIN** | The last 200 payments flagged as they happened, read from NATS ([ADR 0018](../docs/decisions/0018-nats-jetstream.md)); `503 LIVE_SCORING_OFF` without `NATS_URL` |
 
 `from` and `to` are ISO 8601 with a time zone; the default is the last 7 days.
 The window may be at most 92 days, and hourly buckets at most 7 days. Unknown

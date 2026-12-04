@@ -281,3 +281,6 @@ class FakeSettings:
     metrics_port = 0
     database_url = "unused"
     max_window_days = 92
+    nats_url = ""
+    nats_user = ""
+    nats_password = ""

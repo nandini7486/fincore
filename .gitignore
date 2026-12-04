@@ -24,3 +24,5 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .pytest_cache/
+# Hosted deployment secrets (devops/deploy/setup.sh)
+.env.prod

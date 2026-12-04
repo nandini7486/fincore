@@ -1,0 +1,31 @@
+# Caddy for the hosted FinCore (ADR 0019): the only thing the internet sees.
+# It gets and renews a Let's Encrypt certificate for FINCORE_DOMAIN by
+# itself, redirects http to https, and passes everything to the dashboard's
+# nginx, which serves the app and proxies /api to the Go API.
+{
+	{$CADDY_GLOBAL_OPTIONS}
+	admin off
+}
+
+{$FINCORE_DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+	request_body {
+		max_size 64KB
+	}
+	reverse_proxy web:8080 {
+		# Replaces anything the client sent: nginx believes this header only
+		# from Caddy's address (frontend/nginx.conf), and the API only from
+		# nginx (TRUSTED_PROXIES).
+		header_up X-Real-IP {remote_host}
+		header_down -Server
+	}
+	log {
+		output stdout
+		format json
+	}
+}
