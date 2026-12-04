@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"sync"
@@ -231,4 +232,149 @@ func TestWebhookDevHostsAreExactNames(t *testing.T) {
 			t.Errorf("%s with dev hosts = %d, want 400", u, rec.Code)
 		}
 	}
+}
+
+// queueDelivery stores a delivery for endpoint (as the worker would, for an
+// existing outbox event) with the given status, and returns its ID.
+func (m *moneyEnv) queueDelivery(t *testing.T, endpoint, status string) string {
+	t.Helper()
+	var event, id string
+	if err := m.db.Owner.QueryRow(t.Context(), `SELECT id FROM outbox_events ORDER BY created_at LIMIT 1`).Scan(&event); err != nil {
+		m.topUp(t, m.adminToken, m.aliceAcct, "1.00")
+		if err := m.db.Owner.QueryRow(t.Context(), `SELECT id FROM outbox_events ORDER BY created_at LIMIT 1`).Scan(&event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	delivered := "NULL"
+	if status == "delivered" {
+		delivered = "now()"
+	}
+	if err := m.db.Owner.QueryRow(t.Context(), `
+		INSERT INTO webhook_deliveries (endpoint_id, event_id, direction, event_type, body, status, attempts, last_status_code, last_error, delivered_at)
+		VALUES ($1, $2, (ARRAY['debit','credit'])[1 + (SELECT count(*) FROM webhook_deliveries WHERE endpoint_id = $1) % 2],
+		        'payment.succeeded', '{"data":{"payment_id":"p-1"}}', $3, 3, 503, 'receiver answered 503', `+delivered+`)
+		RETURNING id`, endpoint, event, status).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+type deliveryJSON struct {
+	DeliveryID     string  `json:"delivery_id"`
+	PaymentID      string  `json:"payment_id"`
+	Status         string  `json:"status"`
+	Attempts       int     `json:"attempts"`
+	LastStatusCode *int    `json:"last_status_code"`
+	LastError      *string `json:"last_error"`
+	NextAttemptAt  *string `json:"next_attempt_at"`
+}
+
+func (m *moneyEnv) deliveries(t *testing.T, token, hook, query string) ([]deliveryJSON, *string) {
+	t.Helper()
+	rec := m.send(t, http.MethodGet, "/api/v1/webhooks/"+hook+"/deliveries"+query, token, nil, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("deliveries = %d %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Deliveries []deliveryJSON `json:"deliveries"`
+		NextCursor *string        `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out.Deliveries, out.NextCursor
+}
+
+func TestWebhookDeliveryLogAndResend(t *testing.T) {
+	m := setupMoney(t)
+	hook := m.createWebhook(t, m.aliceToken, "https://alice.example.com/")
+	failed := m.queueDelivery(t, hook.WebhookID, "failed")
+	delivered := m.queueDelivery(t, hook.WebhookID, "delivered")
+	other := m.createWebhook(t, m.aliceToken, "https://other.example.com/")
+	otherDelivery := m.queueDelivery(t, other.WebhookID, "failed")
+
+	list, next := m.deliveries(t, m.aliceToken, hook.WebhookID, "")
+	if len(list) != 2 || next != nil || list[0].DeliveryID != delivered || list[1].DeliveryID != failed {
+		t.Fatalf("log = %+v", list)
+	}
+	f := list[1]
+	if f.Status != "failed" || f.Attempts != 3 || *f.LastStatusCode != 503 || *f.LastError != "receiver answered 503" || f.PaymentID != "p-1" || f.NextAttemptAt != nil {
+		t.Fatalf("failed delivery = %+v", f)
+	}
+	page1, cur := m.deliveries(t, m.aliceToken, hook.WebhookID, "?limit=1")
+	page2, end := m.deliveries(t, m.aliceToken, hook.WebhookID, "?limit=1&cursor="+*cur)
+	if len(page1) != 1 || len(page2) != 1 || end != nil || page1[0].DeliveryID == page2[0].DeliveryID {
+		t.Fatalf("pages %+v %+v", page1, page2)
+	}
+	for _, q := range []string{"?limit=0", "?limit=101", "?cursor=tampered", "?limit=1&limit=2"} {
+		if rec := m.send(t, http.MethodGet, "/api/v1/webhooks/"+hook.WebhookID+"/deliveries"+q, m.aliceToken, nil, ""); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s = %d, want 400", q, rec.Code)
+		}
+	}
+
+	retry := func(hookID, id string) *httptest.ResponseRecorder {
+		return m.send(t, http.MethodPost, "/api/v1/webhooks/"+hookID+"/deliveries/"+id+"/retry", m.aliceToken, nil, "")
+	}
+	if rec := retry(hook.WebhookID, failed); rec.Code != http.StatusAccepted {
+		t.Fatalf("resend = %d %s", rec.Code, rec.Body)
+	}
+	list, _ = m.deliveries(t, m.aliceToken, hook.WebhookID, "")
+	if list[1].Status != "pending" || list[1].NextAttemptAt == nil {
+		t.Fatalf("after resend: %+v", list[1])
+	}
+	wantError(t, retry(hook.WebhookID, failed), http.StatusConflict, "DELIVERY_NOT_FAILED")
+	wantError(t, retry(hook.WebhookID, delivered), http.StatusConflict, "DELIVERY_NOT_FAILED")
+	wantError(t, retry(hook.WebhookID, otherDelivery), http.StatusNotFound, "DELIVERY_NOT_FOUND")
+	wantError(t, retry(hook.WebhookID, "not-a-uuid"), http.StatusNotFound, "DELIVERY_NOT_FOUND")
+	wantError(t, retry("not-a-uuid", failed), http.StatusNotFound, "WEBHOOK_NOT_FOUND")
+	if n := m.count(t, `SELECT count(*) FROM audit_log WHERE action = 'webhook.retry' AND resource_id = $1`, failed); n != 1 {
+		t.Fatalf("resend audit rows = %d, want 1", n)
+	}
+
+	// After removal the log is still readable, and nothing can be resent.
+	if rec := m.send(t, http.MethodDelete, "/api/v1/webhooks/"+other.WebhookID, m.aliceToken, nil, ""); rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Code)
+	}
+	if list, _ := m.deliveries(t, m.aliceToken, other.WebhookID, ""); len(list) != 1 || list[0].Status != "failed" {
+		t.Fatalf("removed endpoint's log: %+v", list)
+	}
+	wantError(t, retry(other.WebhookID, otherDelivery), http.StatusConflict, "WEBHOOK_REMOVED")
+	// Bob sees none of it.
+	rec := m.send(t, http.MethodGet, "/api/v1/webhooks/"+hook.WebhookID+"/deliveries", m.bobToken, nil, "")
+	wantError(t, rec, http.StatusNotFound, "WEBHOOK_NOT_FOUND")
+}
+
+func TestWebhookSecretRotation(t *testing.T) {
+	m := setupMoney(t)
+	hook := m.createWebhook(t, m.aliceToken, "https://alice.example.com/")
+	rec := m.send(t, http.MethodPost, "/api/v1/webhooks/"+hook.WebhookID+"/rotate-secret", m.aliceToken, nil, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rotate = %d %s", rec.Code, rec.Body)
+	}
+	var rotated webhookJSON
+	if err := json.Unmarshal(rec.Body.Bytes(), &rotated); err != nil {
+		t.Fatal(err)
+	}
+	if rotated.Secret == "" || rotated.Secret == hook.Secret || rotated.WebhookID != hook.WebhookID || rotated.URL != hook.URL {
+		t.Fatalf("rotated = %+v", rotated)
+	}
+	if raw, _ := m.listWebhooks(t, m.aliceToken); strings.Contains(raw, "whsec_") {
+		t.Fatal("list shows a secret after rotation")
+	}
+	if n := m.count(t, `SELECT count(*) FROM audit_log WHERE action = 'webhook.rotate_secret'`); n != 1 {
+		t.Fatalf("rotation audit rows = %d", n)
+	}
+	for _, s := range []string{hook.Secret, rotated.Secret} {
+		if n := m.count(t, `SELECT count(*) FROM audit_log WHERE details::text LIKE '%' || $1 || '%'`, s); n != 0 {
+			t.Fatal("a secret is in the audit log")
+		}
+	}
+	if n := m.count(t, `SELECT count(*) FROM webhook_endpoints WHERE previous_secret = $1 AND previous_secret_expires_at BETWEEN now() + interval '23 hours' AND now() + interval '25 hours'`, hook.Secret); n != 1 {
+		t.Fatal("the old secret is not kept for 24 hours")
+	}
+	wantError(t, m.send(t, http.MethodPost, "/api/v1/webhooks/"+hook.WebhookID+"/rotate-secret", m.bobToken, nil, ""), http.StatusNotFound, "WEBHOOK_NOT_FOUND")
+	if rec := m.send(t, http.MethodDelete, "/api/v1/webhooks/"+hook.WebhookID, m.aliceToken, nil, ""); rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Code)
+	}
+	wantError(t, m.send(t, http.MethodPost, "/api/v1/webhooks/"+hook.WebhookID+"/rotate-secret", m.aliceToken, nil, ""), http.StatusConflict, "WEBHOOK_REMOVED")
 }

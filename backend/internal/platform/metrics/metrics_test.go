@@ -219,3 +219,57 @@ func counterNamed(t *testing.T, reg *prometheus.Registry, name string) prometheu
 	t.Fatalf("%s not found", name)
 	return nil
 }
+
+// Webhook gauges read the real table: a delivery waiting for its retry is
+// pending but not overdue; one due minutes ago and never picked up is
+// overdue (the senders are stuck); a failed one is neither.
+func TestWebhookMetrics(t *testing.T) {
+	tdb := testdb.New(t)
+	ctx := context.Background()
+	reg := prometheus.NewRegistry()
+	wm := metrics.NewWebhooks(reg, tdb.App)
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := tdb.Owner.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO users (name, email, role, api_token_hash) VALUES ('W', 'w@example.com', 'USER', decode(repeat('ab', 32), 'hex'))`)
+	exec(`INSERT INTO webhook_endpoints (user_id, url, secret)
+		SELECT id, 'https://w.example.com/', 'whsec_' || repeat('a', 43) FROM users`)
+	exec(`INSERT INTO outbox_events (event_type, aggregate_id, payload) VALUES ('topup.succeeded', gen_random_uuid(), '{}')`)
+	check := func(pending, overdue float64) {
+		t.Helper()
+		if p := value(t, reg, "fincore_webhook_pending_deliveries"); p != pending {
+			t.Errorf("pending = %v, want %v", p, pending)
+		}
+		if o := value(t, reg, "fincore_webhook_overdue_deliveries"); o != overdue {
+			t.Errorf("overdue = %v, want %v", o, overdue)
+		}
+		if e := value(t, reg, "fincore_webhook_backlog_scrape_error"); e != 0 {
+			t.Errorf("scrape error = %v", e)
+		}
+	}
+	check(0, 0)
+	exec(`INSERT INTO webhook_deliveries (endpoint_id, event_id, direction, event_type, body)
+		SELECT w.id, e.id, 'credit', e.event_type, '{}' FROM webhook_endpoints w, outbox_events e`)
+	check(1, 0) // due now: not overdue yet
+	exec(`UPDATE webhook_deliveries SET next_attempt_at = now() + interval '1 hour'`)
+	check(1, 0) // waiting for a retry: the receiver's problem, not ours
+	exec(`UPDATE webhook_deliveries SET next_attempt_at = now() - interval '3 minutes'`)
+	check(1, 1) // due 3 minutes ago and never picked up
+	exec(`UPDATE webhook_deliveries SET status = 'failed'`)
+	check(0, 0)
+
+	wm.Observe("delivered", 50*time.Millisecond)
+	want := `
+# HELP fincore_webhook_deliveries_total Webhook delivery attempts, by result: delivered, retry (will be tried again) or failed (given up).
+# TYPE fincore_webhook_deliveries_total counter
+fincore_webhook_deliveries_total{result="delivered"} 1
+fincore_webhook_deliveries_total{result="failed"} 0
+fincore_webhook_deliveries_total{result="retry"} 0
+`
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(want), "fincore_webhook_deliveries_total"); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -96,6 +96,9 @@ func NewRouter(d Deps) http.Handler {
 			r.Get("/webhooks", listWebhooks(d.DB))
 			r.Post("/webhooks", createWebhook(d.DB, d.WebhookDevHosts))
 			r.Delete("/webhooks/{webhookID}", deleteWebhook(d.DB))
+			r.Get("/webhooks/{webhookID}/deliveries", listWebhookDeliveries(d.DB))
+			r.Post("/webhooks/{webhookID}/deliveries/{deliveryID}/retry", retryWebhookDelivery(d.DB))
+			r.Post("/webhooks/{webhookID}/rotate-secret", rotateWebhookSecret(d.DB))
 		})
 	})
 

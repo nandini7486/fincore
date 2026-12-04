@@ -95,6 +95,15 @@ ts("Oldest pending event", [("fincore_outbox_oldest_pending_age_seconds", "age")
 ts("Events handled", [("sum by (event_type, result) (rate(fincore_outbox_events_handled_total[1m]))", "{{event_type}} {{result}}")], "ops", w=8, x=16)
 y += 8
 
+row("Webhooks")
+ts("Deliveries", [("fincore_webhook_pending_deliveries", "pending (incl. waiting to retry)"),
+                  ("fincore_webhook_overdue_deliveries", "overdue (senders stuck)")], w=8,
+   desc="Overdue > 0 for 10 min: FinCoreWebhooksStuck. Pending alone is normal while receivers are down.")
+ts("Attempts", [("sum by (result) (rate(fincore_webhook_deliveries_total[1m]))", "{{result}}")], "ops", w=8, x=8,
+   desc="Most attempts failing for 30 min: FinCoreWebhookErrorsHigh.")
+ts("Attempt duration p95", [("histogram_quantile(0.95, sum by (le) (rate(fincore_webhook_attempt_duration_seconds_bucket[5m])))", "p95")],
+   "s", w=8, x=16, desc="Includes the receiver's answer; capped by the 10 s timeout.")
+
 row("Security")
 ts("Requests refused by rate limits", [("sum by (limit) (rate(fincore_rate_limited_total[1m]))", "{{limit}}")], "reqps", w=12,
    desc="auth_failure (bad tokens per IP), login_account (password attempts per account), login_ip (password attempts per IP, before hashing), user, money_write. ADR 0006/0008.")

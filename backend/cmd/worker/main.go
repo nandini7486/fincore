@@ -76,7 +76,7 @@ func run() error {
 	if len(dev) > 0 {
 		slog.Warn("webhooks may reach these hosts on private addresses (development only)", "hosts", cfg.WebhookDevHosts)
 	}
-	sender := &webhooks.Sender{DB: pool, Client: webhooks.NewClient(dev), Observe: metrics.NewWebhooks(reg).Observe}
+	sender := &webhooks.Sender{DB: pool, Client: webhooks.NewClient(dev), Observe: metrics.NewWebhooks(reg, pool).Observe}
 	slog.Info("worker started", "poll_interval", cfg.WorkerPollInterval, "cleanup_interval", cfg.CleanupInterval, "version", metrics.Version)
 
 	rm := metrics.NewReconcile(reg)

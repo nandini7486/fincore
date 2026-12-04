@@ -133,6 +133,26 @@ events are delivered.
 blind. This is usually the database or a permissions change for `fincore_app`
 on `outbox_events`.
 
+## FinCoreWebhooksStuck
+**Critical.** Webhook deliveries are due and nobody is sending them. Payments
+and in-app notifications are unaffected; merchants are not being told.
+
+- Is the worker up (FinCoreWorkerDown)? The senders run inside it.
+- `SELECT count(*), min(next_attempt_at) FROM webhook_deliveries WHERE status = 'pending' AND next_attempt_at < now() - interval '2 minutes';`
+- Worker logs: `webhook sender failed` means the claim query fails (database,
+  or a permissions change for `fincore_app` on `webhook_deliveries`).
+- Many slow receivers can use up the senders; raise `WEBHOOK_SENDERS`.
+
+## FinCoreWebhookErrorsHigh
+**Warning.** More than half of all webhook attempts have failed for 30 minutes.
+
+- `SELECT last_error, count(*) FROM webhook_deliveries WHERE status = 'pending' AND last_error IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 10;`
+- The same DNS, TLS or connection error across many hosts means our egress is
+  broken. Check the worker's network, DNS and CA certificates.
+- If it is one large merchant, the alert will clear as their deliveries
+  give up. Their delivery log shows them the errors, and they can resend
+  once their receiver is fixed.
+
 ## FinCoreCredentialAttack
 **Warning.** Rate limits have been refusing more than 0.2 credential
 attempts per second for 10 minutes: bad tokens per IP, or password attempts

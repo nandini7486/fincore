@@ -135,6 +135,25 @@ groups:
           summary: "The worker cannot measure the outbox backlog"
           description: "The backlog query fails; lag alerts are blind until it works."
           runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincoreoutboxbacklogunknown"
+      - alert: FinCoreWebhooksStuck
+        expr: fincore_webhook_overdue_deliveries > 0
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value }} webhook deliveries are due and not being sent"
+          description: "Deliveries have been due for more than 2 minutes without an attempt: the senders are stuck or not running. Receivers that fail do not cause this."
+          runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincorewebhooksstuck"
+      - alert: FinCoreWebhookErrorsHigh
+        expr: |
+          sum(rate(fincore_webhook_deliveries_total{result=~"retry|failed"}[15m]))
+            / sum(rate(fincore_webhook_deliveries_total[15m])) > 0.5
+          and sum(rate(fincore_webhook_deliveries_total[15m])) > 0.02
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of webhook attempts are failing"
+          description: "Most receivers failing at once points at our side: outbound network, DNS or TLS. One merchant's broken receiver cannot cause this on its own."
+          runbook_url: "https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincorewebhookerrorshigh"
 
   - name: fincore-security
     rules:
