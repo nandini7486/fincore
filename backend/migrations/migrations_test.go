@@ -238,6 +238,25 @@ func TestMigrations(t *testing.T) {
 		})
 	}
 
+	// Migration 17: a previous secret always has an expiry, and the reverse.
+	for name, set := range map[string]string{
+		"previous secret without expiry": `previous_secret = secret`,
+		"expiry without previous secret": `previous_secret_expires_at = now()`,
+		"malformed previous secret":      `previous_secret = 'plain', previous_secret_expires_at = now()`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			inTx(t, conn, func(tx pgx.Tx) {
+				f := seed(t, tx)
+				if _, err := tx.Exec(ctx, `INSERT INTO webhook_endpoints (user_id, url, secret)
+					VALUES ($1, 'https://m.example.com/', 'whsec_'||repeat('b', 43))`, f.user); err != nil {
+					t.Fatal(err)
+				}
+				_, err := tx.Exec(ctx, `UPDATE webhook_endpoints SET `+set)
+				wantSQLState(t, err, sqlstateCheckViolation)
+			})
+		})
+	}
+
 	t.Run("no temporary tables for the application roles", func(t *testing.T) {
 		for _, role := range []string{"fincore_app", "fincore_ai"} {
 			inTx(t, conn, func(tx pgx.Tx) {
@@ -329,7 +348,6 @@ func TestMigrations(t *testing.T) {
 		`UPDATE notifications SET message = 'x'`,
 		`UPDATE refresh_tokens SET user_id = NULL`,
 		`UPDATE webhook_endpoints SET url = 'https://attacker.example.com/'`,
-		`UPDATE webhook_endpoints SET secret = 'whsec_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'`,
 		`UPDATE webhook_endpoints SET user_id = NULL`,
 		`UPDATE webhook_deliveries SET body = '{}'`,
 		`UPDATE webhook_deliveries SET endpoint_id = NULL`,
@@ -353,6 +371,9 @@ func TestMigrations(t *testing.T) {
 		`UPDATE outbox_events SET processed_at = now(), attempts = 0, last_error = NULL, next_attempt_at = now()`,
 		`UPDATE refresh_tokens SET used_at = now(), revoked_at = now()`,
 		`UPDATE webhook_endpoints SET disabled_at = now()`,
+		// Rotation (migration 17).
+		`UPDATE webhook_endpoints SET previous_secret = secret, previous_secret_expires_at = now(), secret = 'whsec_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'`,
+		`UPDATE webhook_deliveries SET window_start = now()`,
 		`UPDATE webhook_deliveries SET status = 'pending', attempts = 1, next_attempt_at = now(), last_status_code = 500, last_error = 'x', delivered_at = NULL`,
 		`SELECT 1 FROM accounts FOR UPDATE`,
 		`SELECT 1 FROM users FOR UPDATE`,

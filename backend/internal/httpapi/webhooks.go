@@ -121,15 +121,166 @@ func deleteWebhook(p Pool) http.HandlerFunc {
 			})
 		})
 		switch {
-		case errors.Is(err, webhooks.ErrNotOwner):
-			auditDenied(r, p, "webhook", webhookID)
-			notFound()
-		case errors.Is(err, webhooks.ErrNotFound):
-			notFound()
+		case webhookOwnerError(w, r, p, webhookID, err):
 		case err != nil:
 			httpx.WriteInternalError(w, r, err)
 		default:
 			w.WriteHeader(http.StatusNoContent)
 		}
+	}
+}
+
+// webhookOwnerError writes the answer for an ownership or state error from
+// the webhooks package and reports whether err was one of them. Another
+// user's endpoint is audited, then answered exactly like a missing one.
+func webhookOwnerError(w http.ResponseWriter, r *http.Request, p Pool, webhookID string, err error) bool {
+	switch {
+	case errors.Is(err, webhooks.ErrNotOwner):
+		auditDenied(r, p, "webhook", webhookID)
+		fallthrough
+	case errors.Is(err, webhooks.ErrNotFound):
+		httpx.WriteError(w, r, http.StatusNotFound, "WEBHOOK_NOT_FOUND", "Webhook not found.")
+	case errors.Is(err, webhooks.ErrEndpointRemoved):
+		httpx.WriteError(w, r, http.StatusConflict, "WEBHOOK_REMOVED", "This webhook was removed.")
+	case errors.Is(err, webhooks.ErrDeliveryNotFound):
+		httpx.WriteError(w, r, http.StatusNotFound, "DELIVERY_NOT_FOUND", "Delivery not found.")
+	case errors.Is(err, webhooks.ErrNotFailed):
+		httpx.WriteError(w, r, http.StatusConflict, "DELIVERY_NOT_FAILED", "Only a failed delivery can be resent.")
+	default:
+		return false
+	}
+	return true
+}
+
+type deliveryResponse struct {
+	DeliveryID     string     `json:"delivery_id"`
+	EventType      string     `json:"event_type"`
+	PaymentID      string     `json:"payment_id"`
+	Direction      string     `json:"direction"`
+	Status         string     `json:"status"`
+	Attempts       int        `json:"attempts"`
+	LastStatusCode *int       `json:"last_status_code"`
+	LastError      *string    `json:"last_error"`
+	NextAttemptAt  *time.Time `json:"next_attempt_at"`
+	CreatedAt      time.Time  `json:"created_at"`
+	DeliveredAt    *time.Time `json:"delivered_at"`
+}
+
+type deliveriesResponse struct {
+	Deliveries []deliveryResponse `json:"deliveries"`
+	NextCursor *string            `json:"next_cursor"`
+}
+
+func utcPtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	u := t.UTC()
+	return &u
+}
+
+// listWebhookDeliveries handles GET /api/v1/webhooks/{webhookID}/deliveries.
+func listWebhookDeliveries(p Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, _ := auth.FromContext(r.Context())
+		webhookID := chi.URLParam(r, "webhookID")
+		if !ids.IsUUID(webhookID) {
+			webhookOwnerError(w, r, p, webhookID, webhooks.ErrNotFound)
+			return
+		}
+		limit, after, ok := pageParams(w, r)
+		if !ok {
+			return
+		}
+		page, next, err := webhooks.ListDeliveries(r.Context(), p, id.UserID, webhookID, after, limit)
+		if webhookOwnerError(w, r, p, webhookID, err) {
+			return
+		}
+		if err != nil {
+			httpx.WriteInternalError(w, r, err)
+			return
+		}
+		resp := deliveriesResponse{Deliveries: make([]deliveryResponse, 0, len(page))}
+		for _, d := range page {
+			resp.Deliveries = append(resp.Deliveries, deliveryResponse{
+				DeliveryID: d.ID, EventType: d.EventType, PaymentID: d.PaymentID, Direction: d.Direction,
+				Status: d.Status, Attempts: d.Attempts, LastStatusCode: d.LastStatusCode, LastError: d.LastError,
+				NextAttemptAt: utcPtr(d.NextAttemptAt), CreatedAt: d.CreatedAt.UTC(), DeliveredAt: utcPtr(d.DeliveredAt),
+			})
+		}
+		if next != nil {
+			s := next.Encode()
+			resp.NextCursor = &s
+		}
+		httpx.WriteJSON(w, http.StatusOK, resp)
+	}
+}
+
+// retryWebhookDelivery handles
+// POST /api/v1/webhooks/{webhookID}/deliveries/{deliveryID}/retry.
+func retryWebhookDelivery(p Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, _ := auth.FromContext(r.Context())
+		webhookID, deliveryID := chi.URLParam(r, "webhookID"), chi.URLParam(r, "deliveryID")
+		if !ids.IsUUID(webhookID) {
+			webhookOwnerError(w, r, p, webhookID, webhooks.ErrNotFound)
+			return
+		}
+		if !ids.IsUUID(deliveryID) {
+			webhookOwnerError(w, r, p, webhookID, webhooks.ErrDeliveryNotFound)
+			return
+		}
+		err := db.WithTx(r.Context(), p, func(tx pgx.Tx) error {
+			if err := webhooks.Retry(r.Context(), tx, id.UserID, webhookID, deliveryID); err != nil {
+				return err
+			}
+			actor := id.UserID
+			return audit.Write(r.Context(), tx, audit.Entry{
+				ActorUserID: &actor, Action: "webhook.retry", ResourceType: "webhook_delivery", ResourceID: deliveryID,
+				Outcome: audit.Success, IPAddress: httpx.ClientIP(r), Details: map[string]any{"webhook_id": webhookID},
+			})
+		})
+		if webhookOwnerError(w, r, p, webhookID, err) {
+			return
+		}
+		if err != nil {
+			httpx.WriteInternalError(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}
+}
+
+// rotateWebhookSecret handles POST /api/v1/webhooks/{webhookID}/rotate-secret.
+// The new secret is in this answer and never again; the previous one keeps
+// signing for 24 hours.
+func rotateWebhookSecret(p Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, _ := auth.FromContext(r.Context())
+		webhookID := chi.URLParam(r, "webhookID")
+		if !ids.IsUUID(webhookID) {
+			webhookOwnerError(w, r, p, webhookID, webhooks.ErrNotFound)
+			return
+		}
+		var e webhooks.Endpoint
+		err := db.WithTx(r.Context(), p, func(tx pgx.Tx) error {
+			var err error
+			if e, err = webhooks.RotateSecret(r.Context(), tx, id.UserID, webhookID); err != nil {
+				return err
+			}
+			actor := id.UserID
+			return audit.Write(r.Context(), tx, audit.Entry{ // never the secrets
+				ActorUserID: &actor, Action: "webhook.rotate_secret", ResourceType: "webhook", ResourceID: webhookID,
+				Outcome: audit.Success, IPAddress: httpx.ClientIP(r),
+			})
+		})
+		if webhookOwnerError(w, r, p, webhookID, err) {
+			return
+		}
+		if err != nil {
+			httpx.WriteInternalError(w, r, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, webhookResponse{WebhookID: e.ID, URL: e.URL, Secret: e.Secret, CreatedAt: e.CreatedAt.UTC()})
 	}
 }

@@ -27,12 +27,18 @@ func NewSecret() string {
 	return "whsec_" + base64.RawURLEncoding.EncodeToString(b)
 }
 
-// Sign returns the signature header value for body sent at t. The signed
-// text is "<t>.<body>": the timestamp is covered, so a captured message
-// cannot be replayed later with a fresh t.
-func Sign(secret string, t time.Time, body []byte) string {
+// Sign returns the signature header value for body sent at t, with one v1
+// per secret: during a rotation both the new and the previous secret sign,
+// so a receiver holding either accepts the message. The signed text is
+// "<t>.<body>": the timestamp is covered, so a captured message cannot be
+// replayed later with a fresh t.
+func Sign(t time.Time, body []byte, secrets ...string) string {
 	ts := strconv.FormatInt(t.Unix(), 10)
-	return "t=" + ts + ",v1=" + hex.EncodeToString(mac(secret, ts, body))
+	h := "t=" + ts
+	for _, s := range secrets {
+		h += ",v1=" + hex.EncodeToString(mac(s, ts, body))
+	}
+	return h
 }
 
 func mac(secret, ts string, body []byte) []byte {

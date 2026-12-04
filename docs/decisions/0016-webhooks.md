@@ -123,8 +123,49 @@ shapes most of this design.
 - The secret sits in the database in plain text. Encrypting it with a key
   held by the worker would protect database backups; that belongs with the
   secret-manager work listed in the VAPT report's deployment requirements.
-- No delivery log in the API yet, and no automatic disabling of an endpoint
-  that always fails. `failed` deliveries are visible in the database and in
+- No delivery log in the API yet (added in 12b, below), and no automatic
+  disabling of an endpoint that always fails. `failed` deliveries are visible in the database and in
   the `fincore_webhook_deliveries_total` metric.
 - Plain `http` endpoints are refused outside development. Some merchants
   test with `http`; they can use a tunnel with TLS.
+
+## Amendment (Phase 12b): operating webhooks
+
+Merchants need to see and fix their deliveries without asking us, and we
+need to know when sending itself is broken.
+
+1. **Delivery log.** `GET /api/v1/webhooks/{id}/deliveries?limit=&cursor=`
+   lists an endpoint's deliveries, newest first, with the same keyset
+   pagination as payment history (ADR 0002). Each shows the event type and
+   payment, direction, status, attempts, the last HTTP status and error, and
+   when the next attempt is due. Removed endpoints keep their log. Another
+   user's endpoint gets `404`.
+2. **Resend.** `POST /api/v1/webhooks/{id}/deliveries/{deliveryId}/retry`
+   puts a `failed` delivery back in the queue, due now, with a fresh 24-hour
+   window (`window_start`). It sends the same `id` and body, so a receiver
+   that did get it after all de-duplicates. Only `failed` deliveries of a
+   live endpoint can be resent: `409` otherwise. Audited.
+3. **Secret rotation.** `POST /api/v1/webhooks/{id}/rotate-secret` returns a
+   new secret, once. For 24 hours every message carries two signatures,
+   `v1=<new>,v1=<old>`, so the receiver can switch over without dropping
+   messages. Rotating again within the 24 hours drops the oldest secret at
+   once. The endpoint row is locked, so concurrent rotations cannot lose a
+   secret. Audited, without either secret.
+4. **Alerts.**
+   - `FinCoreWebhooksStuck`: a delivery due more than 2 minutes ago and not
+     yet attempted. That means the senders are not running, whatever the
+     receivers do. Critical.
+   - `FinCoreWebhookErrorsHigh`: more than half of attempts failing for
+     30 minutes, with at least some traffic. One merchant's broken receiver
+     cannot cause it; most receivers failing at once points at our side
+     (egress, DNS, TLS). Warning.
+   Receivers that are down are the merchant's problem. They show in the
+   delivery log, not in our pager.
+5. **Dashboard.** A "Webhooks" panel:
+   - add an endpoint (the secret is shown once, with a copy button)
+   - remove an endpoint, or rotate its secret
+   - read each endpoint's deliveries, and resend a failed one
+
+Still not done: automatically disabling an endpoint that only ever fails.
+Its deliveries give up after 24 hours each and cost one attempt per
+backoff step, which the senders absorb.

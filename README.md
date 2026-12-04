@@ -36,7 +36,7 @@ It is written in Go on PostgreSQL, with a read-only Python service for analytics
 | 9 | Read-only Python AI service; synthetic history; account profiles | ✅ |
 | 10 | Anomaly detection (Isolation Forest, reasons in words) | ✅ |
 | 11 | Live notifications (SSE); React dashboard ([ADR 0015](docs/decisions/0015-dashboard.md)) | ✅ |
-| 12 | Webhooks: signed, retried for 24 h, SSRF-safe ([ADR 0016](docs/decisions/0016-webhooks.md)) | ✅ 12a |
+| 12 | Webhooks: signed, retried for 24 h, SSRF-safe; delivery log, resend, secret rotation, alerts and a dashboard panel ([ADR 0016](docs/decisions/0016-webhooks.md)) | ✅ |
 
 ## Problems this project tackles
 
@@ -75,6 +75,9 @@ It is written in Go on PostgreSQL, with a read-only Python service for analytics
 | `POST` | `/api/v1/webhooks` | Bearer | Register a URL to be told when money moves; the signing secret is returned **once** ([ADR 0016](docs/decisions/0016-webhooks.md)) |
 | `GET` | `/api/v1/webhooks` | Bearer | Your webhooks (no secrets) |
 | `DELETE` | `/api/v1/webhooks/{webhook_id}` | Bearer, owner | Remove a webhook; its pending deliveries stop |
+| `GET` | `/api/v1/webhooks/{webhook_id}/deliveries?limit=&cursor=` | Bearer, owner | Delivery log, newest first: status, attempts, last HTTP status and error, next attempt |
+| `POST` | `/api/v1/webhooks/{webhook_id}/deliveries/{delivery_id}/retry` | Bearer, owner | Resend a `failed` delivery (same `id` and body, a fresh 24 h window); `409` if it has not failed or the webhook was removed |
+| `POST` | `/api/v1/webhooks/{webhook_id}/rotate-secret` | Bearer, owner | New signing secret, returned **once**; the old one keeps signing for 24 h |
 
 **Receiving webhooks.** Each request carries `FinCore-Signature:
 t=<unix seconds>,v1=<hex>`. To check it, compute HMAC-SHA256 with your
@@ -84,6 +87,8 @@ retried with backoff for 24 hours. Delivery is at least once:
 de-duplicate on the body's `id`, which is also in `FinCore-Webhook-Id`.
 URLs must be `https` and public: private, loopback and metadata addresses
 are refused when registering and again when connecting.
+After a secret rotation the header carries two signatures for 24 hours,
+`t=..,v1=<new>,v1=<old>`: accept the message if any `v1` matches.
 
 **Rules worth knowing:**
 - **Amounts** are decimal strings, greater than 0 with at most two decimals,

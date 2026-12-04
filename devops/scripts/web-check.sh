@@ -9,7 +9,8 @@
 #   - Playwright drives two real browsers: a payment from one appears live
 #     in the other, a refused payment shows its reason, sessions survive a
 #     reload and end with "sign out everywhere";
-#   - a webhook pointed at the stack's own services is refused on connect;
+#   - a webhook pointed at the stack's own services is refused on connect,
+#     and the dashboard shows those deliveries, rotates and adds webhooks;
 #   - sign-in and sign-out edge cases in a real browser: a lost refresh
 #     answer, a duplicated tab, tokens dead at sign-out, an unreachable
 #     server on reload. None may look like token theft to the server.
@@ -51,6 +52,8 @@ ALICE_PW="plum river quiet orbit" BOB_PW="seven lanterns over the bay" DAVE_PW="
 set_password alice@web.test "$ALICE_PW"
 set_password bob@web.test "$BOB_PW"
 set_password dave@web.test "$DAVE_PW"
+CAROL_PW="amber gulls over salt flats"
+set_password carol@web.test "$CAROL_PW"
 req POST /api/v1/accounts "$ALICE"; ALICE_ACCT=$(jq -r .account_id <<<"$BODY")
 req POST /api/v1/accounts "$BOB"; BOB_ACCT=$(jq -r .account_id <<<"$BODY")
 req POST /api/v1/accounts "$CAROL"; CAROL_ACCT=$(jq -r .account_id <<<"$BODY")
@@ -133,8 +136,12 @@ check "no webhook was ever delivered inside the network" '[ "$(owner_sql "SELECT
 echo "== Playwright: two browsers on the real stack"
 E2E=$(cd "$ROOT/frontend" && WEB_URL="$WEB" ALICE_EMAIL=alice@web.test ALICE_PASSWORD="$ALICE_PW" ALICE_ACCT="$ALICE_ACCT" \
   BOB_EMAIL=bob@web.test BOB_PASSWORD="$BOB_PW" BOB_ACCT="$BOB_ACCT" \
-  DAVE_EMAIL=dave@web.test DAVE_PASSWORD="$DAVE_PW" npx playwright test 2>&1; echo "exit=$?")
-printf '%s\n' "$E2E" | grep -E "✓|✘|passed|failed|Error" | sed 's/^/        /' || true
+  DAVE_EMAIL=dave@web.test DAVE_PASSWORD="$DAVE_PW" CAROL_EMAIL=carol@web.test CAROL_PASSWORD="$CAROL_PW" npx playwright test 2>&1; echo "exit=$?")
+if grep -q "exit=0" <<<"$E2E"; then
+  printf '%s\n' "$E2E" | grep -E "✓|passed" | sed 's/^/        /' || true
+else
+  printf '%s\n' "$E2E" | sed 's/^/        /' # the whole report: which test, where, and why
+fi
 check "every browser test passed" 'grep -q "exit=0" <<<"$E2E" && grep -qE "[0-9]+ passed" <<<"$E2E" && ! grep -qE "[0-9]+ failed" <<<"$E2E"'
 check "no browser session was mistaken for a stolen one (no auth.refresh_reuse)" \
   '[ "$(owner_sql "SELECT count(*) FROM audit_log WHERE action = '"'"'auth.refresh_reuse'"'"'")" = 0 ]'

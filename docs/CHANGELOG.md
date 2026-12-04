@@ -3,6 +3,23 @@
 Newest first. Releases: [GitHub releases](https://github.com/nandini7486/fincore/releases).
 Check counts below are as of each phase; they are history, not current totals.
 
+- **Phase 12b: operating webhooks** ([ADR 0016 amendment](decisions/0016-webhooks.md#amendment-phase-12b-operating-webhooks)).
+  - **Delivery log:** `GET /webhooks/{id}/deliveries`, keyset-paged like
+    payment history. Removed endpoints keep their log; others get `404`.
+  - **Resend:** a `failed` delivery goes back in the queue with the same
+    `id` and body and a fresh 24 h window (`window_start`). Audited.
+  - **Secret rotation:** a new secret, shown once; the old one keeps
+    signing for 24 h (`v1=<new>,v1=<old>`). The endpoint row is locked, so
+    concurrent rotations cannot lose a secret. Audited without secrets.
+  - **Alerts:** `FinCoreWebhooksStuck` (deliveries overdue by 2 minutes:
+    senders not running, critical) and `FinCoreWebhookErrorsHigh` (most
+    attempts failing with real traffic, warning). Runbook entries and a
+    Grafana "Webhooks" row.
+  - **Dashboard:** a Webhooks panel to add, remove and rotate, read
+    deliveries and resend failed ones.
+  - **Database:** migration 17. `fincore_app` may now update `secret`
+    (rotation only) and `window_start`; check constraints keep the
+    previous secret and its expiry together.
 - **Phase 12a: webhooks** ([ADR 0016](decisions/0016-webhooks.md)).
   - **API:** register, list and remove up to 5 endpoints. The secret is
     shown once. Removal is audited and owner-scoped (`404` for others).

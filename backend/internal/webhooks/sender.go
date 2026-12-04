@@ -38,7 +38,7 @@ type Sender struct {
 	// DefaultBackoff.
 	Backoff func(attempts int) time.Duration
 	// GiveUpAfter: a delivery still failing this long after it was queued
-	// is marked failed. Default 24h.
+	// (or resent) is marked failed. Default 24h.
 	GiveUpAfter time.Duration
 	Logger      *slog.Logger
 	// Observe, if set, is called once per attempt with its result.
@@ -60,6 +60,7 @@ func DefaultBackoff(attempts int) time.Duration {
 
 type claimed struct {
 	id, body, url, secret string
+	previous              *string // the rotated-out secret, while it still signs
 	removed               bool
 }
 
@@ -80,9 +81,11 @@ func (s *Sender) ProcessOne(ctx context.Context) (bool, error) {
 		SET attempts = d.attempts + 1, next_attempt_at = now() + $1::interval
 		FROM next, webhook_endpoints w
 		WHERE d.id = next.id AND w.id = d.endpoint_id
-		RETURNING d.id, d.body, w.url, w.secret, w.disabled_at IS NOT NULL`,
+		RETURNING d.id, d.body, w.url, w.secret,
+		          CASE WHEN w.previous_secret_expires_at > now() THEN w.previous_secret END,
+		          w.disabled_at IS NOT NULL`,
 		interval(s.lease()),
-	).Scan(&c.id, &c.body, &c.url, &c.secret, &c.removed)
+	).Scan(&c.id, &c.body, &c.url, &c.secret, &c.previous, &c.removed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -126,7 +129,11 @@ func (s *Sender) send(ctx context.Context, c claimed) (int, error) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "FinCore-Webhooks/1")
 	req.Header.Set(IDHeader, c.id)
-	req.Header.Set(SignatureHeader, Sign(c.secret, now(), body))
+	secrets := []string{c.secret}
+	if c.previous != nil {
+		secrets = append(secrets, *c.previous)
+	}
+	req.Header.Set(SignatureHeader, Sign(now(), body, secrets...))
 	resp, err := s.Client.Do(req)
 	if err != nil {
 		return 0, err
@@ -170,7 +177,7 @@ func (s *Sender) record(ctx context.Context, id string, code int, sendErr error)
 	err := s.DB.QueryRow(ctx, `
 		UPDATE webhook_deliveries
 		SET last_status_code = $2, last_error = $3, next_attempt_at = now() + $4::interval,
-		    status = CASE WHEN created_at + $5::interval < now() + $4::interval THEN 'failed' ELSE 'pending' END
+		    status = CASE WHEN window_start + $5::interval < now() + $4::interval THEN 'failed' ELSE 'pending' END
 		WHERE id = $1 AND status = 'pending'
 		RETURNING status`,
 		id, status, errorText(sendErr), interval(backoff(attempts)), interval(giveUp)).Scan(&final)

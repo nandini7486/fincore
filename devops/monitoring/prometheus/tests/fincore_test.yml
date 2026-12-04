@@ -352,6 +352,82 @@ tests:
         summary: The worker cannot measure the outbox backlog
         description: The backlog query fails; lag alerts are blind until it works.
         runbook_url: https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincoreoutboxbacklogunknown
+- name: webhook deliveries due and not sent for 10 minutes
+  interval: 1m
+  input_series:
+  - series: fincore_webhook_overdue_deliveries{job="fincore-worker",instance="worker:9091"}
+    values: 0 3x20
+  alert_rule_test:
+  - eval_time: 6m
+    alertname: FinCoreWebhooksStuck
+    exp_alerts: []
+  - eval_time: 12m
+    alertname: FinCoreWebhooksStuck
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        job: fincore-worker
+        instance: worker:9091
+      exp_annotations:
+        summary: 3 webhook deliveries are due and not being sent
+        description: 'Deliveries have been due for more than 2 minutes without an attempt: the senders are stuck or not running. Receivers that fail do not cause this.'
+        runbook_url: https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincorewebhooksstuck
+- name: a brief webhook backlog does not page
+  interval: 1m
+  input_series:
+  - series: fincore_webhook_overdue_deliveries{job="fincore-worker",instance="worker:9091"}
+    values: 0 5 5 5 0 0 0 0 0 0 0 0 0 0
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: FinCoreWebhooksStuck
+    exp_alerts: []
+  - eval_time: 13m
+    alertname: FinCoreWebhooksStuck
+    exp_alerts: []
+- name: most webhook attempts failing for 30 minutes
+  interval: 1m
+  input_series:
+  - series: fincore_webhook_deliveries_total{job="fincore-worker",instance="worker:9091",result="delivered"}
+    values: 0+1x60
+  - series: fincore_webhook_deliveries_total{job="fincore-worker",instance="worker:9091",result="retry"}
+    values: 0+3x60
+  - series: fincore_webhook_deliveries_total{job="fincore-worker",instance="worker:9091",result="failed"}
+    values: '0x60'
+  alert_rule_test:
+  - eval_time: 30m
+    alertname: FinCoreWebhookErrorsHigh
+    exp_alerts: []
+  - eval_time: 50m
+    alertname: FinCoreWebhookErrorsHigh
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: 75% of webhook attempts are failing
+        description: 'Most receivers failing at once points at our side: outbound network, DNS or TLS. One merchant''s broken receiver cannot cause this on its own.'
+        runbook_url: https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincorewebhookerrorshigh
+- name: a trickle of webhook failures is not an outage
+  interval: 1m
+  input_series:
+  - series: fincore_webhook_deliveries_total{job="fincore-worker",instance="worker:9091",result="delivered"}
+    values: '0x60'
+  - series: fincore_webhook_deliveries_total{job="fincore-worker",instance="worker:9091",result="retry"}
+    values: 0+0.5x60
+  alert_rule_test:
+  - eval_time: 55m
+    alertname: FinCoreWebhookErrorsHigh
+    exp_alerts: []
+- name: webhook failures are fine when most attempts succeed
+  interval: 1m
+  input_series:
+  - series: fincore_webhook_deliveries_total{job="fincore-worker",instance="worker:9091",result="delivered"}
+    values: 0+10x60
+  - series: fincore_webhook_deliveries_total{job="fincore-worker",instance="worker:9091",result="retry"}
+    values: 0+4x60
+  alert_rule_test:
+  - eval_time: 55m
+    alertname: FinCoreWebhookErrorsHigh
+    exp_alerts: []
 - name: sustained credential guessing, not a single burst
   interval: 1m
   input_series:

@@ -58,7 +58,7 @@ func TestValidateURLNormalisesAndRefuses(t *testing.T) {
 
 func TestSignAndVerify(t *testing.T) {
 	secret, body, now := webhooks.NewSecret(), []byte(`{"id":"x"}`), time.Unix(1_800_000_000, 0)
-	h := webhooks.Sign(secret, now, body)
+	h := webhooks.Sign(now, body, secret)
 	if !strings.HasPrefix(h, "t=1800000000,v1=") || len(h) != len("t=1800000000,v1=")+64 {
 		t.Fatalf("header %q", h)
 	}
@@ -74,7 +74,7 @@ func TestSignAndVerify(t *testing.T) {
 		"no signature":      webhooks.Verify(secret, "t=1800000000", body, now),
 		"empty":             webhooks.Verify(secret, "", body, now),
 		"garbage":           webhooks.Verify(secret, "t=x,v1=zz", body, now),
-		"signature of 't.'": webhooks.Verify(secret, webhooks.Sign(secret, now, nil), body, now),
+		"signature of 't.'": webhooks.Verify(secret, webhooks.Sign(now, nil, secret), body, now),
 	} {
 		if ok {
 			t.Errorf("%s: accepted", name)

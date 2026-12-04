@@ -364,7 +364,7 @@ func TestFailuresBackOffThenGiveUp(t *testing.T) {
 	}
 
 	// 24 hours later, the next failure is the last.
-	f.owner(t, `UPDATE webhook_deliveries SET created_at = now() - interval '24 hours', next_attempt_at = now()`)
+	f.owner(t, `UPDATE webhook_deliveries SET window_start = now() - interval '24 hours', next_attempt_at = now()`)
 	f.sendAll(t)
 	if n := f.count(t, `SELECT count(*) FROM webhook_deliveries WHERE status = 'failed'`); n != 1 {
 		t.Fatal("not given up after 24 hours")

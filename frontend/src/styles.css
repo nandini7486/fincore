@@ -39,3 +39,18 @@ button.link { background: none; color: var(--brand); padding: 0; }
 .hint { color: var(--muted); font-size: 0.85rem; }
 .notice { color: var(--muted); font-size: 0.9rem; margin: 0 0 12px; }
 .banner { margin: 0; padding: 8px 20px; background: var(--card); border-bottom: 1px solid var(--line); }
+
+/* Webhooks (ADR 0016) */
+.muted { color: var(--muted); font-size: 0.85rem; }
+.row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+button.link.danger { color: var(--bad); }
+.secret { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-bottom: 12px; }
+.secret code { display: block; overflow-wrap: anywhere; margin: 6px 0; font-size: 0.8rem; }
+.hooks { list-style: none; padding: 0; margin: 0 0 12px; }
+.hooks > li { border-top: 1px solid var(--line); padding: 8px 0; }
+.hooks > li > code { overflow-wrap: anywhere; font-size: 0.8rem; }
+.deliveries { overflow-x: auto; margin-top: 8px; }
+.deliveries table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+.deliveries th, .deliveries td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.deliveries td.failed { color: var(--bad); }
+.deliveries td.delivered { color: var(--ok); }

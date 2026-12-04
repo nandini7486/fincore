@@ -310,6 +310,29 @@ export function newIdempotencyKey(): string {
   return crypto.randomUUID();
 }
 
+export interface Webhook {
+  webhook_id: string;
+  url: string;
+  secret?: string; // only when just created or rotated
+  created_at: string;
+}
+
+export interface WebhookDelivery {
+  delivery_id: string;
+  event_type: string;
+  payment_id: string;
+  direction: "debit" | "credit";
+  status: "pending" | "delivered" | "failed";
+  attempts: number;
+  last_status_code: number | null;
+  last_error: string | null;
+  next_attempt_at: string | null;
+  created_at: string;
+  delivered_at: string | null;
+}
+
+const hookPath = (id: string) => `/api/v1/webhooks/${encodeURIComponent(id)}`;
+
 // The endpoints the dashboard uses.
 export const api = {
   me: (s: Session) => s.request<Me>("GET", "/api/v1/me"),
@@ -328,4 +351,13 @@ export const api = {
   topUp: (s: Session, key: string, accountId: string, amount: string) =>
     s.request<Payment>("POST", `/api/v1/accounts/${encodeURIComponent(accountId)}/topups`,
       { amount, currency: "INR" }, { "Idempotency-Key": key }),
+  webhooks: (s: Session) => s.request<{ webhooks: Webhook[] }>("GET", "/api/v1/webhooks").then((r) => r.webhooks),
+  addWebhook: (s: Session, url: string) => s.request<Webhook>("POST", "/api/v1/webhooks", { url }),
+  removeWebhook: (s: Session, id: string) => s.request<undefined>("DELETE", hookPath(id)),
+  rotateWebhookSecret: (s: Session, id: string) => s.request<Webhook>("POST", hookPath(id) + "/rotate-secret"),
+  webhookDeliveries: (s: Session, id: string, cursor?: string) =>
+    s.request<{ deliveries: WebhookDelivery[]; next_cursor: string | null }>(
+      "GET", hookPath(id) + "/deliveries?limit=20" + (cursor ? `&cursor=${encodeURIComponent(cursor)}` : "")),
+  resendDelivery: (s: Session, id: string, deliveryId: string) =>
+    s.request<undefined>("POST", hookPath(id) + `/deliveries/${encodeURIComponent(deliveryId)}/retry`),
 };

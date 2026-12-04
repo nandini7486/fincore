@@ -292,10 +292,29 @@ assert "balance" not in r["body"], "balance leaked"
 PY
 then pass "bob's receiver got the credit, signed with his secret, no balances"
 else fail "webhook delivery: $(cat "$WORK/hooks.jsonl")"; fi
+req GET "/api/v1/webhooks/$HOOK_ID/deliveries" "$BOB"; expect "delivery log shows it delivered" 200 '.deliveries[0].status' delivered
+expect "delivery log names the payment" 200 '.deliveries[0].payment_id' "$P_HOOK"
+req GET "/api/v1/webhooks/$HOOK_ID/deliveries" "$MALLORY"; expect "another user cannot read the log" 404 .error.code WEBHOOK_NOT_FOUND
+req POST "/api/v1/webhooks/$HOOK_ID/rotate-secret" "$BOB"; expect "bob rotates his secret" 200
+NEW_SECRET=$(jq -r .secret <<<"$BODY")
+req POST /api/v1/payments "$ALICE" "$(pay "$A" "$B" 2.00)" "$(uuidgen)"; expect "payment after rotation" 201
+for _ in $(seq 1 50); do [ "$(wc -l <"$WORK/hooks.jsonl")" = 2 ] && break; sleep 0.1; done
+if python3 - "$WORK/hooks.jsonl" "$HOOK_SECRET" "$NEW_SECRET" <<'PY'
+import hashlib, hmac, json, sys
+r = json.loads(open(sys.argv[1]).read().splitlines()[1])
+t = r["sig"].split(",")[0].split("=", 1)[1]
+sigs = [p.split("=", 1)[1] for p in r["sig"].split(",")[1:]]
+assert len(sigs) == 2, r["sig"]
+for secret in sys.argv[2:]:
+    mac = hmac.new(secret.encode(), f"{t}.{r['body']}".encode(), hashlib.sha256).hexdigest()
+    assert any(hmac.compare_digest(mac, s) for s in sigs), "a secret does not verify"
+PY
+then pass "after rotation the message verifies with the old and the new secret"
+else fail "rotation signatures: $(tail -1 "$WORK/hooks.jsonl")"; fi
 req DELETE "/api/v1/webhooks/$HOOK_ID" "$BOB"; expect "bob removes his webhook" 204
 req POST /api/v1/payments "$ALICE" "$(pay "$A" "$B" 1.25)" "$(uuidgen)"; expect "payment after removal" 201
 sleep 1.5
-if [ "$(wc -l <"$WORK/hooks.jsonl")" = 1 ]; then pass "a removed webhook receives nothing more"; else fail "removed webhook still received: $(cat "$WORK/hooks.jsonl")"; fi
+if [ "$(wc -l <"$WORK/hooks.jsonl")" = 2 ]; then pass "a removed webhook receives nothing more"; else fail "removed webhook still received: $(cat "$WORK/hooks.jsonl")"; fi
 
 echo "== reconciliation"
 if "$WORK/fincorectl" reconcile >"$WORK/reconcile.txt"; then pass "fincorectl reconcile: books balance"; else fail "fincorectl reconcile: $(cat "$WORK/reconcile.txt")"; fi

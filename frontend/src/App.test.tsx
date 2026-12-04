@@ -40,6 +40,7 @@ function fakeApi() {
     if (path === "/api/v1/accounts") return json(200, { accounts: [{ account_id: ALICE_ACCT, currency: "INR", balance: state.balance, status: "ACTIVE" }] });
     if (path.startsWith("/api/v1/accounts/") && path.includes("/payments")) return json(200, { payments: [], next_cursor: null });
     if (path.startsWith("/api/v1/notifications?")) return json(200, { notifications: state.listed });
+    if (path === "/api/v1/webhooks") return json(200, { webhooks: [] });
     if (path === "/api/v1/notifications/stream") {
       const stream = new ReadableStream<Uint8Array>({
         start(c) {

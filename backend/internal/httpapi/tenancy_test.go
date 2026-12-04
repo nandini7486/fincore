@@ -80,9 +80,10 @@ func TestEveryRouteWithAnIDIsOwnerScoped(t *testing.T) {
 	}
 	_, aliceJWT := m.login(t, "alice@example.com", alicePassword)
 	bobHook := m.createWebhook(t, m.bobToken, "https://bob.example.com/hooks")
+	bobDelivery := m.queueDelivery(t, bobHook.WebhookID, "failed")
 	before := m.snap(t)
 
-	ids := map[string]string{"accountID": m.bobAcct, "paymentID": bobToCarol.payment.PaymentID, "webhookID": bobHook.WebhookID}
+	ids := map[string]string{"accountID": m.bobAcct, "paymentID": bobToCarol.payment.PaymentID, "webhookID": bobHook.WebhookID, "deliveryID": bobDelivery}
 	checked := 0
 	for _, rt := range allRoutes(t, httpapi.NewRouter(httpapi.Deps{DB: m.db.App})) {
 		if !strings.Contains(rt.pattern, "{") {
@@ -121,6 +122,12 @@ func TestEveryRouteWithAnIDIsOwnerScoped(t *testing.T) {
 	if n := m.count(t, `SELECT count(*) FROM webhook_endpoints WHERE disabled_at IS NULL`); n != 1 {
 		t.Fatalf("bob's webhook was removed by alice: %d active", n)
 	}
+	if n := m.count(t, `SELECT count(*) FROM webhook_deliveries WHERE status = 'failed'`); n != 1 {
+		t.Fatal("alice resent bob's delivery")
+	}
+	if n := m.count(t, `SELECT count(*) FROM webhook_endpoints WHERE previous_secret IS NOT NULL`); n != 0 {
+		t.Fatal("alice rotated bob's secret")
+	}
 }
 
 // reviewedRoutes is every route the API serves. A new route, or a new
@@ -148,6 +155,9 @@ var reviewedRoutes = []string{
 	"GET /api/v1/webhooks",
 	"POST /api/v1/webhooks",
 	"DELETE /api/v1/webhooks/{webhookID}",
+	"GET /api/v1/webhooks/{webhookID}/deliveries",
+	"POST /api/v1/webhooks/{webhookID}/deliveries/{deliveryID}/retry",
+	"POST /api/v1/webhooks/{webhookID}/rotate-secret",
 }
 
 func TestRouteListIsReviewed(t *testing.T) {
