@@ -428,6 +428,82 @@ tests:
   - eval_time: 55m
     alertname: FinCoreWebhookErrorsHigh
     exp_alerts: []
+- name: emails due for 10 minutes and not sent
+  interval: 1m
+  input_series:
+  - series: fincore_email_overdue_messages{job="fincore-worker",instance="worker:9091"}
+    values: 0 2x20
+  alert_rule_test:
+  - eval_time: 6m
+    alertname: FinCoreEmailsStuck
+    exp_alerts: []
+  - eval_time: 12m
+    alertname: FinCoreEmailsStuck
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: fincore-worker
+        instance: worker:9091
+      exp_annotations:
+        summary: 2 emails are due and not being sent
+        description: 'Emails have been due for more than 2 minutes without an attempt: the email senders are stuck or not running.'
+        runbook_url: https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincoreemailsstuck
+- name: a brief email backlog does not alert
+  interval: 1m
+  input_series:
+  - series: fincore_email_overdue_messages{job="fincore-worker",instance="worker:9091"}
+    values: 0 4 4 4 0 0 0 0 0 0 0 0 0 0
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: FinCoreEmailsStuck
+    exp_alerts: []
+  - eval_time: 13m
+    alertname: FinCoreEmailsStuck
+    exp_alerts: []
+- name: most email attempts failing for 30 minutes
+  interval: 1m
+  input_series:
+  - series: fincore_email_messages_total{job="fincore-worker",instance="worker:9091",result="sent"}
+    values: 0+0.2x60
+  - series: fincore_email_messages_total{job="fincore-worker",instance="worker:9091",result="retry"}
+    values: 0+0.6x60
+  - series: fincore_email_messages_total{job="fincore-worker",instance="worker:9091",result="failed"}
+    values: 0+0.2x60
+  alert_rule_test:
+  - eval_time: 30m
+    alertname: FinCoreEmailErrorsHigh
+    exp_alerts: []
+  - eval_time: 50m
+    alertname: FinCoreEmailErrorsHigh
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: 80% of email attempts are failing
+        description: 'Every email goes through our own SMTP relay, so failures are ours: the relay is down, refusing us, or its TLS or credentials changed.'
+        runbook_url: https://github.com/nandini7486/fincore/blob/main/devops/monitoring/RUNBOOK.md#fincoreemailerrorshigh
+- name: one refused address is not an outage
+  interval: 1m
+  input_series:
+  - series: fincore_email_messages_total{job="fincore-worker",instance="worker:9091",result="sent"}
+    values: '0x60'
+  - series: fincore_email_messages_total{job="fincore-worker",instance="worker:9091",result="failed"}
+    values: 0+0.1x60
+  alert_rule_test:
+  - eval_time: 55m
+    alertname: FinCoreEmailErrorsHigh
+    exp_alerts: []
+- name: email failures are fine when most attempts succeed
+  interval: 1m
+  input_series:
+  - series: fincore_email_messages_total{job="fincore-worker",instance="worker:9091",result="sent"}
+    values: 0+3x60
+  - series: fincore_email_messages_total{job="fincore-worker",instance="worker:9091",result="retry"}
+    values: 0+1x60
+  alert_rule_test:
+  - eval_time: 55m
+    alertname: FinCoreEmailErrorsHigh
+    exp_alerts: []
 - name: sustained credential guessing, not a single burst
   interval: 1m
   input_series:

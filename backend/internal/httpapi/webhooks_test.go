@@ -69,6 +69,13 @@ func TestWebhookSecretIsShownOnce(t *testing.T) {
 	if n := m.count(t, `SELECT count(*) FROM audit_log WHERE details::text LIKE '%' || $1 || '%'`, w.Secret); n != 0 {
 		t.Fatalf("the secret is in the audit log")
 	}
+	// The user is emailed about it (ADR 0017); the event never holds the secret.
+	if n := m.count(t, `SELECT count(*) FROM outbox_events WHERE event_type = 'webhook.created' AND aggregate_id = $1`, w.WebhookID); n != 1 {
+		t.Fatalf("webhook.created events = %d, want 1", n)
+	}
+	if n := m.count(t, `SELECT count(*) FROM outbox_events WHERE payload::text LIKE '%whsec_%'`); n != 0 {
+		t.Fatal("a secret is in the outbox")
+	}
 	// Each endpoint gets its own secret.
 	if other := m.createWebhook(t, m.aliceToken, "https://merchant.example.com/fincore"); other.Secret == w.Secret {
 		t.Fatal("two endpoints share a secret")
@@ -377,4 +384,11 @@ func TestWebhookSecretRotation(t *testing.T) {
 		t.Fatal(rec.Code)
 	}
 	wantError(t, m.send(t, http.MethodPost, "/api/v1/webhooks/"+hook.WebhookID+"/rotate-secret", m.aliceToken, nil, ""), http.StatusConflict, "WEBHOOK_REMOVED")
+	// One email-worthy event, for the one rotation that happened; no secret in it.
+	if n := m.count(t, `SELECT count(*) FROM outbox_events WHERE event_type = 'webhook.secret_rotated' AND aggregate_id = $1`, hook.WebhookID); n != 1 {
+		t.Fatalf("webhook.secret_rotated events = %d, want 1", n)
+	}
+	if n := m.count(t, `SELECT count(*) FROM outbox_events WHERE payload::text LIKE '%whsec_%'`); n != 0 {
+		t.Fatal("a secret is in the outbox")
+	}
 }

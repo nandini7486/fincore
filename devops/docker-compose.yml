@@ -119,6 +119,10 @@ services:
       <<: *worker-db
       METRICS_ADDR: ":9091"
       RECONCILE_INTERVAL: ${RECONCILE_INTERVAL:-5m}
+      # Email (ADR 0017) to Mailpit, on Docker's private network: no TLS.
+      SMTP_ADDR: ${SMTP_ADDR:-mailpit:1025}
+      SMTP_FROM: ${SMTP_FROM:-receipts@fincore.test}
+      SMTP_TLS: ${SMTP_TLS:-none}
     ports:
       - "127.0.0.1:${WORKER_METRICS_PORT:-9091}:9091"
     healthcheck:
@@ -132,6 +136,28 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+
+  # Catches every email the worker sends (ADR 0017): nothing reaches a real
+  # inbox. Messages at http://127.0.0.1:8025 and GET /api/v1/messages.
+  mailpit:
+    <<: *hardened
+    image: axllent/mailpit:v1.34.1
+    environment:
+      MP_DISABLE_VERSION_CHECK: "true" # nothing leaves the machine
+      MP_MAX_MESSAGES: "5000"
+      MP_SMTP_DISABLE_RDNS: "true"
+      # A web page cannot reach the inbox by DNS rebinding: only these Host
+      # headers are answered.
+      MP_ALLOWED_HOSTS: "localhost,127.0.0.1"
+    tmpfs: [/tmp] # its database; messages go when the container does
+    ports:
+      - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
 
   # Admin CLI, run on demand:
   #   docker compose -f devops/docker-compose.yml run --rm fincorectl user create -name Alice -email alice@example.com

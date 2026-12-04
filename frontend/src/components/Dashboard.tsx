@@ -7,6 +7,7 @@ import { Notifications } from "./Notifications";
 import { SendMoney } from "./SendMoney";
 import { TopUp } from "./TopUp";
 import { Webhooks } from "./Webhooks";
+import { EmailSettings } from "./EmailSettings";
 
 export function Dashboard({ session, me }: { session: Session; me: Me }) {
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -78,6 +79,7 @@ export function Dashboard({ session, me }: { session: Session; me: Me }) {
         <section>
           <Notifications notes={notes} />
           <Webhooks session={session} />
+          <EmailSettings session={session} />
         </section>
       </main>
     </div>

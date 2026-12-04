@@ -117,3 +117,41 @@ func TestWebhookConfig(t *testing.T) {
 		t.Fatalf("set: %+v %v", cfg, err)
 	}
 }
+
+func TestEmailConfig(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://x")
+	cfg, err := Load()
+	if err != nil || cfg.SMTPAddr != "" || cfg.SMTPTLS != "starttls" || cfg.EmailSenders != 2 {
+		t.Fatalf("defaults: email must be off, STARTTLS by default, 2 senders: %+v, %v", cfg, err)
+	}
+	t.Setenv("SMTP_ADDR", "mailpit:1025")
+	t.Setenv("SMTP_FROM", "receipts@fincore.test")
+	t.Setenv("SMTP_TLS", "none")
+	if cfg, err = Load(); err != nil || cfg.SMTPAddr != "mailpit:1025" || cfg.SMTPTLS != "none" {
+		t.Fatalf("valid settings: %+v, %v", cfg, err)
+	}
+	for _, bad := range []struct{ key, val string }{
+		{"SMTP_ADDR", "mailpit"},                                   // no port
+		{"SMTP_FROM", ""},                                          // required with SMTP_ADDR
+		{"SMTP_FROM", "FinCore <receipts@fincore.test>"},           // display name: the From header adds its own
+		{"SMTP_FROM", "receipts@fincore.test\r\nBcc: x@evil.test"}, // header injection
+		{"SMTP_FROM", "not an address"},
+		{"SMTP_FROM", "receipts\u2028@fincore.test"}, // a Unicode line separator net/mail accepts
+		{"SMTP_TLS", "tls"},
+		{"SMTP_TLS", ""}, // empty would be taken as the default; an explicit bad value is refused
+		{"EMAIL_SENDERS", "0"},
+	} {
+		t.Run(bad.key+"="+bad.val, func(t *testing.T) {
+			t.Setenv(bad.key, bad.val)
+			if bad.key == "SMTP_TLS" && bad.val == "" {
+				if cfg, err := Load(); err != nil || cfg.SMTPTLS != "starttls" {
+					t.Fatalf("empty SMTP_TLS should mean starttls: %q, %v", cfg.SMTPTLS, err)
+				}
+				return
+			}
+			if _, err := Load(); err == nil {
+				t.Fatalf("%s=%q accepted", bad.key, bad.val)
+			}
+		})
+	}
+}

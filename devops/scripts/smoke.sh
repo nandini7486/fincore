@@ -36,11 +36,13 @@ export METRICS_ADDR="127.0.0.1:0"
 # (ADR 0016). Production leaves this empty.
 export WEBHOOK_DEV_HOSTS=127.0.0.1
 SINK_PID=""
+MAIL_PID=""
 
 cleanup() {
   [ -n "$API_PID" ] && kill "$API_PID" 2>/dev/null && wait "$API_PID" 2>/dev/null || true
   [ -n "$WORKER_PID" ] && kill "$WORKER_PID" 2>/dev/null && wait "$WORKER_PID" 2>/dev/null || true
   [ -n "$SINK_PID" ] && kill "$SINK_PID" 2>/dev/null && wait "$SINK_PID" 2>/dev/null || true
+  [ -n "$MAIL_PID" ] && kill "$MAIL_PID" 2>/dev/null && wait "$MAIL_PID" 2>/dev/null || true
   psql "$FINCORE_ADMIN_DATABASE_URL" -qc "DROP DATABASE IF EXISTS $DB WITH (FORCE)" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
@@ -102,8 +104,48 @@ echo "== start API on :$PORT"
 API_PID=$!
 for _ in $(seq 1 50); do curl -sf "$BASE/readyz" >/dev/null && break; sleep 0.1; done
 
-echo "== start worker"
-WORKER_POLL_INTERVAL=200ms "$WORK/worker" >"$WORK/worker.log" 2>&1 &
+echo "== start SMTP sink and worker"
+# A minimal SMTP server (stdlib only) that records every message's envelope
+# and raw bytes, so the email checks below see exactly what was sent.
+MAIL_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+cat >"$WORK/smtpsink.py" <<'PY'
+import base64, json, socketserver, sys
+out = open(sys.argv[2], "a")
+class H(socketserver.StreamRequestHandler):
+    def handle(self):
+        def w(s): self.wfile.write((s + "\r\n").encode())
+        w("220 smoke-sink ESMTP")
+        frm, rcpts = None, []
+        while line := self.rfile.readline():
+            cmd = line.decode("utf-8", "replace").rstrip("\r\n")
+            verb = cmd[:4].upper()
+            if verb == "EHLO":
+                w("250-smoke-sink"); w("250 8BITMIME")
+            elif verb == "MAIL":
+                frm = cmd; w("250 ok")
+            elif verb == "RCPT":
+                rcpts.append(cmd); w("250 ok")
+            elif verb == "DATA":
+                w("354 go ahead")
+                data = b""
+                while (l := self.rfile.readline()) not in (b".\r\n", b""):
+                    data += l[1:] if l.startswith(b"..") else l
+                out.write(json.dumps({"from": frm, "rcpts": rcpts, "data": base64.b64encode(data).decode()}) + "\n")
+                out.flush()
+                rcpts = []; w("250 queued")
+            elif verb == "QUIT":
+                w("221 bye"); return
+            else:
+                w("250 ok")
+class S(socketserver.ThreadingTCPServer):
+    allow_reuse_address = daemon_threads = True
+S(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PY
+: >"$WORK/mail.jsonl"
+python3 -I "$WORK/smtpsink.py" "$MAIL_PORT" "$WORK/mail.jsonl" &
+MAIL_PID=$!
+WORKER_POLL_INTERVAL=200ms SMTP_ADDR="127.0.0.1:$MAIL_PORT" SMTP_FROM=receipts@smoke.test SMTP_TLS=none \
+  "$WORK/worker" >"$WORK/worker.log" 2>&1 &
 WORKER_PID=$!
 
 echo "== health"
@@ -315,6 +357,54 @@ req DELETE "/api/v1/webhooks/$HOOK_ID" "$BOB"; expect "bob removes his webhook" 
 req POST /api/v1/payments "$ALICE" "$(pay "$A" "$B" 1.25)" "$(uuidgen)"; expect "payment after removal" 201
 sleep 1.5
 if [ "$(wc -l <"$WORK/hooks.jsonl")" = 2 ]; then pass "a removed webhook receives nothing more"; else fail "removed webhook still received: $(cat "$WORK/hooks.jsonl")"; fi
+
+echo "== email (ADR 0017)"
+# Everything above emailed someone: receipts, a password change, a reused
+# refresh token, a webhook added and its secret rotated. Wait for the
+# security emails, then check every message the worker sent.
+for _ in $(seq 1 100); do
+  [ "$(wc -l <"$WORK/mail.jsonl")" -ge 8 ] && python3 -I - "$WORK/mail.jsonl" <<'PY' >/dev/null 2>&1 && break
+import base64, json, sys
+from email import message_from_bytes, policy
+subjects = {message_from_bytes(base64.b64decode(json.loads(l)["data"]), policy=policy.default)["Subject"] for l in open(sys.argv[1])}
+assert "Security alert: a webhook secret was changed" in subjects
+PY
+  sleep 0.2
+done
+if OUT=$(python3 -I - "$WORK/mail.jsonl" "$P_HOOK" <<'PY' 2>&1
+import base64, json, sys
+from email import message_from_bytes, policy
+msgs, ids = [], set()
+for line in open(sys.argv[1]):
+    r = json.loads(line)
+    raw = base64.b64decode(r["data"])
+    m = message_from_bytes(raw, policy=policy.default)
+    to = str(m["To"])
+    # One envelope recipient, the same as the one To header; nothing else.
+    assert r["rcpts"] == [f"RCPT TO:<{to}>"], (r["rcpts"], to)
+    assert r["from"].startswith("MAIL FROM:<receipts@smoke.test>"), r["from"]
+    assert len(m.get_all("To")) == 1 and m["Cc"] is None and m["Bcc"] is None, dict(m)
+    assert m["From"] == "FinCore <receipts@smoke.test>" and m["Auto-Submitted"] == "auto-generated", dict(m)
+    assert b"\n" not in raw.replace(b"\r\n", b"") and b"\r" not in raw.replace(b"\r\n", b""), "bare CR or LF"
+    assert m["Message-ID"] not in ids, "Message-ID repeated"
+    ids.add(m["Message-ID"])
+    body = m.get_content().replace("\r\n", "\n")
+    assert "balance" not in body.lower(), body
+    msgs.append((to, m["Subject"], body))
+def find(to, subject, text=""):
+    hits = [b for t, s, b in msgs if t == to and s == subject and text in b]
+    assert len(hits) == 1, f"{len(hits)} x {to} / {subject} / {text!r}: {[(t, s) for t, s, _ in msgs]}"
+find("bob@smoke.test", "Payment received: ₹3.50", "You received ₹3.50 from Alice.\n\nTo your account ending")
+find("bob@smoke.test", "Security alert: a webhook was added", "http://127.0.0.1:")
+find("bob@smoke.test", "Security alert: a webhook secret was changed", "The old secret keeps working for 24 hours.")
+find("alice@smoke.test", "Security alert: your password was changed")
+find("alice@smoke.test", "Security alert: you were signed out everywhere")
+find("alice@smoke.test", "Payment sent: ₹3.50", sys.argv[2])
+print(f"{len(msgs)} messages")
+PY
+); then pass "every email: one recipient, no Cc/Bcc, CRLF only, unique Message-ID, no balances ($OUT)"
+else fail "email: $OUT"; fi
+if grep -q "email sender failed\|email refused" "$WORK/worker.log"; then fail "worker logged email errors"; else pass "no email errors in the worker log"; fi
 
 echo "== reconciliation"
 if "$WORK/fincorectl" reconcile >"$WORK/reconcile.txt"; then pass "fincorectl reconcile: books balance"; else fail "fincorectl reconcile: $(cat "$WORK/reconcile.txt")"; fi

@@ -3,6 +3,28 @@
 Newest first. Releases: [GitHub releases](https://github.com/nandini7486/fincore/releases).
 Check counts below are as of each phase; they are history, not current totals.
 
+- **Phase 13a: email** ([ADR 0017](decisions/0017-email.md)).
+  - **Receipts:** payment sent, payment received and money added, to each
+    party, with the amount, the other party's name, the payment ID and the
+    time in IST. No balances. `PUT /api/v1/me/preferences` turns them off.
+  - **Security emails, always sent:** signed out everywhere (a reused
+    refresh token), password changed, webhook added, webhook secret
+    changed. Written to the outbox in the transaction that makes the change.
+  - **Sending:** queued by an outbox handler (`UNIQUE (event_id, kind)`),
+    sent outside any transaction under a 60 s lease, temporary failures
+    retried with backoff for 24 h, `5xx` refusals failed at once. STARTTLS
+    required unless `SMTP_TLS=none`; a 30 s deadline per conversation.
+  - **Header injection:** no user text in headers; recipients must be plain
+    addresses (others are stored as failed and never sent); names lose line
+    breaks, control characters and direction overrides; every line break
+    becomes CRLF before SMTP (no smuggling).
+  - **Local:** Mailpit in Compose (hardened, version check off, DNS
+    rebinding blocked). A dashboard switch for receipts.
+  - **Monitoring:** `FinCoreEmailsStuck`, `FinCoreEmailErrorsHigh`, runbook
+    entries, a Grafana "Email" row.
+  - **Database:** migration 18. `fincore_app` cannot change a queued
+    email's address, subject or body, or delete one; the AI role cannot
+    read them.
 - **Phase 12b: operating webhooks** ([ADR 0016 amendment](decisions/0016-webhooks.md#amendment-phase-12b-operating-webhooks)).
   - **Delivery log:** `GET /webhooks/{id}/deliveries`, keyset-paged like
     payment history. Removed endpoints keep their log; others get `404`.

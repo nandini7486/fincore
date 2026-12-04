@@ -331,6 +331,11 @@ export interface WebhookDelivery {
   delivered_at: string | null;
 }
 
+/** ADR 0017: receipts can be turned off; security emails cannot. */
+export interface Preferences {
+  email_receipts: boolean;
+}
+
 const hookPath = (id: string) => `/api/v1/webhooks/${encodeURIComponent(id)}`;
 
 // The endpoints the dashboard uses.
@@ -360,4 +365,7 @@ export const api = {
       "GET", hookPath(id) + "/deliveries?limit=20" + (cursor ? `&cursor=${encodeURIComponent(cursor)}` : "")),
   resendDelivery: (s: Session, id: string, deliveryId: string) =>
     s.request<undefined>("POST", hookPath(id) + `/deliveries/${encodeURIComponent(deliveryId)}/retry`),
+  preferences: (s: Session) => s.request<Preferences>("GET", "/api/v1/me/preferences"),
+  setEmailReceipts: (s: Session, on: boolean) =>
+    s.request<Preferences>("PUT", "/api/v1/me/preferences", { email_receipts: on }),
 };

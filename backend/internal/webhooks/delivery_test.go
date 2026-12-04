@@ -16,6 +16,7 @@ import (
 
 	"github.com/nandini7486/fincore/backend/internal/accounts"
 	"github.com/nandini7486/fincore/backend/internal/auth"
+	"github.com/nandini7486/fincore/backend/internal/email"
 	"github.com/nandini7486/fincore/backend/internal/notifications"
 	"github.com/nandini7486/fincore/backend/internal/outbox"
 	"github.com/nandini7486/fincore/backend/internal/payments"
@@ -102,7 +103,8 @@ func setup(t *testing.T) *fixture {
 	f.admin = user("Admin", "admin@example.com", auth.RoleAdmin)
 	f.alice, f.bob, f.carol = user("Alice", "alice@example.com", auth.RoleUser), user("Bob", "bob@example.com", auth.RoleUser), user("Carol", "carol@example.com", auth.RoleUser)
 	f.aliceAcct, f.bobAcct, f.carolAcct = acct(f.alice), acct(f.bob), acct(f.carol)
-	f.worker = &outbox.Worker{DB: tdb.App, Handlers: outbox.Combine(notifications.Handlers(), webhooks.Handlers())}
+	// As cmd/worker with email off: the security events are acknowledged.
+	f.worker = &outbox.Worker{DB: tdb.App, Handlers: outbox.Combine(notifications.Handlers(), webhooks.Handlers(), email.Handlers(false))}
 	f.sender = &webhooks.Sender{DB: tdb.App, Client: webhooks.NewClient(webhooks.DevHosts{"127.0.0.1": true})}
 	return f
 }
@@ -281,8 +283,13 @@ func TestRedeliveredEventQueuesNoMoreWebhooks(t *testing.T) {
 	if before != 3 {
 		t.Fatalf("deliveries = %d, want 3 (top-up credit; transfer debit and credit)", before)
 	}
+	// Two money events and two webhook.created (ADR 0017).
+	events := f.count(t, `SELECT count(*) FROM outbox_events`)
+	if events != 4 {
+		t.Fatalf("outbox events = %d, want 4", events)
+	}
 	f.owner(t, `UPDATE outbox_events SET processed_at = NULL`)
-	if n, err := f.worker.Drain(context.Background()); err != nil || n != 2 {
+	if n, err := f.worker.Drain(context.Background()); err != nil || n != events {
 		t.Fatalf("redrain = %d, %v", n, err)
 	}
 	if after := f.count(t, `SELECT count(*) FROM webhook_deliveries`); after != before {

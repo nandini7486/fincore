@@ -21,14 +21,14 @@ set -euo pipefail
 
 . "$(dirname "$0")/lib.sh"
 export COMPOSE_PROJECT_NAME=fincore-webcheck
-export POSTGRES_PORT=55469 API_PORT=18780 API_METRICS_PORT=19790 WORKER_METRICS_PORT=19791 WEB_PORT=18781
+export POSTGRES_PORT=55469 API_PORT=18780 API_METRICS_PORT=19790 WORKER_METRICS_PORT=19791 WEB_PORT=18781 MAILPIT_PORT=18785
 export FINCORE_VERSION=${FINCORE_VERSION:-web-check}
 BASE="http://127.0.0.1:$API_PORT" WEB="http://127.0.0.1:$WEB_PORT"
 DC_PROFILES="web" LOG_SERVICES="web api"
 compose_setup
 
-echo "== build and start (api, worker, web)"
-compose_start 180 postgres api worker web
+echo "== build and start (api, worker, web, mailpit)"
+compose_start 180 postgres api worker web mailpit
 
 echo "== the web container"
 WEB_ID=$(dc ps -q web)
@@ -120,6 +120,8 @@ check "registering an internal service name is refused" '[ "$CODE" = 400 ] && gr
 req POST /api/v1/webhooks "$CAROL" '{"url":"https://merchant.example.com/hooks"}'
 HOOK=$(jq -r .webhook_id <<<"$BODY")
 check "carol registers a public webhook" '[ "$CODE" = 201 ]'
+mails_to() { curl -s -G "http://127.0.0.1:$MAILPIT_PORT/api/v1/search" --data-urlencode "query=to:$1 subject:\"$2\"" | jq -r '.messages_count // 0'; }
+check "carol is emailed that a webhook was added (ADR 0017)" 'until_ok 15 "[ \"\$(mails_to carol@web.test \"a webhook was added\")\" = 1 ]"'
 hook_refused() {
   [ "$(owner_sql "SELECT count(*) FROM webhook_deliveries d JOIN outbox_events e ON e.id = d.event_id
     WHERE e.aggregate_id = '$1' AND d.status <> 'delivered' AND d.attempts >= 1 AND d.last_error LIKE '%not allowed%'")" = 1 ]

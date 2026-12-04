@@ -83,6 +83,8 @@ func NewRouter(d Deps) http.Handler {
 			r.Get("/me", me)
 			r.Post("/auth/logout-all", a.logoutAll)
 			r.Post("/me/password", a.changePassword)
+			r.Get("/me/preferences", getPreferences(d.DB))
+			r.Put("/me/preferences", putPreferences(d.DB))
 			r.Get("/accounts", listAccounts(d.DB))
 			r.Post("/accounts", createAccount(d.DB))
 			r.Get("/accounts/{accountID}", getAccount(d.DB))

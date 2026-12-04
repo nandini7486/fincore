@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nandini7486/fincore/backend/internal/audit"
+	"github.com/nandini7486/fincore/backend/internal/outbox"
 	"github.com/nandini7486/fincore/backend/internal/platform/db"
 )
 
@@ -64,6 +66,11 @@ func ChangePassword(ctx context.Context, p db.Pool, s *Signer, userID, ip, curre
 			ActorUserID: &userID, Action: "user.password_change", Outcome: audit.Success, IPAddress: ip,
 			ResourceType: "user", ResourceID: userID,
 		}); err != nil {
+			return err
+		}
+		// Emailed (ADR 0017): if it was not the user, they learn of it.
+		if err := outbox.Write(ctx, tx, outbox.PasswordChanged, userID, outbox.SecurityEvent{
+			UserID: userID, At: time.Now().UTC()}); err != nil {
 			return err
 		}
 		if s == nil {

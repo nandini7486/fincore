@@ -41,6 +41,7 @@ function fakeApi() {
     if (path.startsWith("/api/v1/accounts/") && path.includes("/payments")) return json(200, { payments: [], next_cursor: null });
     if (path.startsWith("/api/v1/notifications?")) return json(200, { notifications: state.listed });
     if (path === "/api/v1/webhooks") return json(200, { webhooks: [] });
+    if (path === "/api/v1/me/preferences") return json(200, { email_receipts: true });
     if (path === "/api/v1/notifications/stream") {
       const stream = new ReadableStream<Uint8Array>({
         start(c) {

@@ -54,3 +54,5 @@ button.link.danger { color: var(--bad); }
 .deliveries th, .deliveries td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); }
 .deliveries td.failed { color: var(--bad); }
 .deliveries td.delivered { color: var(--ok); }
+.toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.toggle input { width: auto; margin: 0; }
